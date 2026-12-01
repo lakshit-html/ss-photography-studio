@@ -1,46 +1,55 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Helper function to check if the caller is an authenticated studio admin
-    function isAdmin() {
-      return request.auth != null && (request.auth.token.admin == true || request.auth.token.role == 'admin');
+    function isStudioAdmin(studioId) {
+      return request.auth != null
+        && (request.auth.token.admin == true || request.auth.token.role == 'OWNER' || request.auth.token.role == 'ADMIN')
+        && request.auth.token.studioId == studioId;
     }
 
-    // 1. Events Collection
-    match /events/{eventId} {
-      // Public guest read for active weddings, Admin full access
-      allow read: if resource.data.status == 'ACTIVE' || isAdmin();
-      allow write: if isAdmin();
+    // Multi-Studio Isolated Collections
+    match /studios/{studioId} {
+      allow read, write: if isStudioAdmin(studioId);
 
-      // 2. Photos Subcollection
-      match /photos/{photoId} {
-        // Public guest read if the wedding event is active, Admin full access
-        allow read: if get(/databases/$(database)/documents/events/$(eventId)).data.status == 'ACTIVE' || isAdmin();
-        allow write: if isAdmin();
+      match /events/{eventId} {
+        // Guests can read ONLY active, public, unpaused event metadata
+        allow read: if (resource.data.status == 'ACTIVE' && resource.data.isPublic == true && resource.data.guestAccessPaused != true)
+          || isStudioAdmin(studioId);
+        allow write: if isStudioAdmin(studioId);
+
+        // Photos metadata: strictly admin-only when SEARCH_ONLY privacy is enabled;
+        // guest discovery executes server-side via /api/face/match.
+        match /photos/{photoId} {
+          allow read: if isStudioAdmin(studioId);
+          allow write: if isStudioAdmin(studioId);
+        }
+
+        // Biometric Privacy Wall: guests can NEVER query or read raw 128D face embeddings
+        match /face_embeddings/{embeddingId} {
+          allow read, write: if isStudioAdmin(studioId);
+        }
       }
 
-      // 3. Face Embeddings Subcollection (CRITICAL BIOMETRIC PRIVACY)
-      // Guests can NEVER query or download raw 128D face vectors directly from the browser!
-      // All facial discovery matching runs through the authenticated backend API
-      match /face_embeddings/{embeddingId} {
-        allow read, write: if isAdmin();
+      match /settings/{docId} {
+        allow read, write: if isStudioAdmin(studioId);
+      }
+
+      match /drive_connections/{docId} {
+        allow read, write: if isStudioAdmin(studioId);
+      }
+
+      match /licenses/{docId} {
+        allow read, write: if isStudioAdmin(studioId);
+      }
+
+      match /audit_logs/{docId} {
+        allow read, write: if isStudioAdmin(studioId);
       }
     }
 
-    // 4. Studio Watermark Branding Settings
-    match /watermark_settings/{settingId} {
-      allow read: if true;
-      allow write: if isAdmin();
-    }
-
-    // 5. Ingestion Logs (Internal telemetry)
-    match /ingestion_logs/{logId} {
-      allow read, write: if isAdmin();
-    }
-
-    // 6. Admin Users (Studio credentials)
-    match /admin_users/{userId} {
-      allow read, write: if isAdmin();
+    // Legacy root collections locked strictly down to prevent cross-studio leakage
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

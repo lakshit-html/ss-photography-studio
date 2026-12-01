@@ -3,7 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { Sparkles, Menu, X, Camera } from 'lucide-react';
+import { Menu, X } from 'lucide-react';
+import VowLensLogo from './VowLensLogo';
 
 export default function Navbar() {
   const [scrolled, setScrolled] = useState(false);
@@ -11,17 +12,16 @@ export default function Navbar() {
   const pathname = usePathname();
 
   useEffect(() => {
-    const handleScroll = () => {
-      setScrolled(window.scrollY > 30);
-    };
+    const handleScroll = () => setScrolled(window.scrollY > 24);
     window.addEventListener('scroll', handleScroll);
     return () => window.removeEventListener('scroll', handleScroll);
   }, []);
 
   const navLinks = [
-    { label: 'Portfolio', href: '/portfolio' },
-    { label: 'Collections', href: '/services' },
-    { label: 'About', href: '/about' },
+    { label: 'Overview', href: '/' },
+    { label: 'Workflow', href: '/services' },
+    { label: 'Showcase', href: '/portfolio' },
+    { label: 'Architecture', href: '/about' },
     { label: 'Contact', href: '/contact' },
   ];
 
@@ -29,96 +29,85 @@ export default function Navbar() {
     <header
       className={`fixed top-0 left-0 right-0 z-50 transition-all duration-300 ${
         scrolled
-          ? 'bg-[#FAF8F5]/95 backdrop-blur-md border-b border-[#E6E2D8] py-4 shadow-sm text-[#1A1918]'
-          : 'bg-gradient-to-b from-black/70 via-black/30 to-transparent py-6 text-white'
+          ? 'bg-[#10131C]/95 backdrop-blur-md border-b border-[#2B3142] py-3.5 shadow-lg'
+          : 'bg-gradient-to-b from-[#10131C]/90 via-[#10131C]/50 to-transparent py-5'
       }`}
     >
-      <div className="max-w-7xl mx-auto px-6 lg:px-12 flex items-center justify-between">
-        {/* Brand Logo */}
-        <Link href="/" className="group flex flex-col items-start">
-          <span className={`font-serif text-xl sm:text-2xl font-bold tracking-[0.25em] transition-colors ${
-            scrolled ? 'text-[#1A1918] group-hover:text-amber-700' : 'text-white group-hover:text-amber-300'
-          }`}>
-            SS PHOTOGRAPHY
-          </span>
-          <span className={`text-[9px] tracking-[0.35em] uppercase font-semibold font-sans ${
-            scrolled ? 'text-amber-800' : 'text-amber-400'
-          }`}>
-            Wedding Atelier
-          </span>
+      <div className="max-w-7xl mx-auto px-6 lg:px-10 flex items-center justify-between">
+        <Link href="/" className="focus-visible:outline-none">
+          <VowLensLogo theme="dark" size="sm" subtitle="Every moment. Every guest. Found." />
         </Link>
 
-        {/* Client Navigation Links */}
-        <nav className="hidden md:flex items-center space-x-10">
+        <nav className="hidden md:flex items-center space-x-8" aria-label="Primary navigation">
           {navLinks.map((link) => {
             const isActive = pathname === link.href;
             return (
               <Link
                 key={link.href}
                 href={link.href}
-                className={`text-xs uppercase tracking-[0.2em] font-medium transition-colors duration-200 py-1 relative ${
-                  scrolled
-                    ? isActive
-                      ? 'text-[#1A1918] font-bold'
-                      : 'text-[#555555] hover:text-[#1A1918]'
-                    : isActive
-                    ? 'text-white font-bold'
-                    : 'text-[#D0D0D0] hover:text-white'
+                className={`text-xs font-medium tracking-wider transition-colors py-1 relative ${
+                  isActive ? 'text-[#C9A96E]' : 'text-[#9CA3AF] hover:text-[#F5F1E8]'
                 }`}
               >
                 {link.label}
                 {isActive && (
-                  <span className={`absolute bottom-0 left-0 w-full h-[1.5px] ${scrolled ? 'bg-[#1A1918]' : 'bg-white'}`} />
+                  <span className="absolute bottom-0 left-0 w-full h-[1.5px] bg-[#C9A96E]" />
                 )}
               </Link>
             );
           })}
         </nav>
 
-        {/* Client Contact & Inquire Action */}
-        <div className="hidden md:flex items-center space-x-4">
+        <div className="hidden md:flex items-center space-x-3">
           <Link
-            href="/contact"
-            className={`text-xs uppercase tracking-widest px-6 py-2.5 rounded-full font-medium transition-all ${
-              scrolled
-                ? 'bg-[#1A1918] text-white hover:bg-amber-800'
-                : 'bg-white text-black hover:bg-amber-100 shadow-lg'
-            }`}
+            href="/admin/login"
+            className="text-xs font-medium px-4 py-2 rounded-lg text-[#F5F1E8] border border-[#2B3142] hover:border-[#C9A96E]/60 transition-colors"
           >
-            Inquire Availability
+            Studio Sign In
+          </Link>
+          <Link
+            href="/admin/register"
+            className="text-xs font-semibold px-5 py-2.5 rounded-lg bg-[#C9A96E] text-[#10131C] hover:bg-[#D8BC87] transition-colors shadow-sm"
+          >
+            Launch Studio
           </Link>
         </div>
 
-        {/* Mobile Hamburger */}
         <button
           onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-          className={`md:hidden p-2 focus:outline-none ${scrolled ? 'text-[#1A1918]' : 'text-white'}`}
-          aria-label="Toggle Navigation"
+          className="md:hidden p-2 rounded-lg text-[#F5F1E8] hover:bg-[#181C26]"
+          aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
         >
           {mobileMenuOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
         </button>
       </div>
 
-      {/* Mobile Drawer Menu */}
       {mobileMenuOpen && (
-        <div className="md:hidden bg-[#FAF8F5] text-[#1A1918] border-b border-[#E6E2D8] px-6 py-8 flex flex-col space-y-6 shadow-xl">
+        <div className="md:hidden bg-[#181C26] text-[#F5F1E8] border-b border-[#2B3142] px-6 py-6 flex flex-col space-y-4 shadow-2xl">
           {navLinks.map((link) => (
             <Link
               key={link.href}
               href={link.href}
               onClick={() => setMobileMenuOpen(false)}
-              className="text-sm uppercase tracking-widest text-[#333333] hover:text-amber-800 font-medium"
+              className="text-sm font-medium text-[#F5F1E8] hover:text-[#C9A96E] py-1"
             >
               {link.label}
             </Link>
           ))}
-          <div className="pt-4 border-t border-[#E6E2D8]">
+          <div className="pt-4 border-t border-[#2B3142] flex flex-col gap-3">
             <Link
-              href="/contact"
+              href="/admin/login"
               onClick={() => setMobileMenuOpen(false)}
-              className="w-full py-3 rounded-full bg-[#1A1918] text-white text-xs uppercase tracking-widest flex items-center justify-center font-medium"
+              className="w-full py-3 rounded-lg border border-[#2B3142] text-center text-xs font-semibold text-[#F5F1E8]"
             >
-              Inquire Availability
+              Studio Sign In
+            </Link>
+            <Link
+              href="/admin/register"
+              onClick={() => setMobileMenuOpen(false)}
+              className="w-full py-3 rounded-lg bg-[#C9A96E] text-center text-xs font-semibold text-[#10131C]"
+            >
+              Launch Studio
             </Link>
           </div>
         </div>

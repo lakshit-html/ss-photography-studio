@@ -14,6 +14,6 @@ export async function GET(req: NextRequest) {
     const metrics = await StorageService.getStorageMetrics();
     return NextResponse.json(metrics);
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to fetch storage metrics' }, { status: 500 });
   }
 }

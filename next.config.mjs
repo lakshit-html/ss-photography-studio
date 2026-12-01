@@ -1,5 +1,6 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  output: 'standalone',
   reactStrictMode: true,
   images: {
     unoptimized: true,
@@ -12,7 +13,7 @@ const nextConfig = {
     ],
   },
   experimental: {
-    serverComponentsExternalPackages: ['sharp', '@prisma/client', 'prisma', 'onnxruntime-node'],
+    serverComponentsExternalPackages: ['sharp', '@prisma/client', 'prisma', 'onnxruntime-node', 'chokidar'],
   },
 };
 

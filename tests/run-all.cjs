@@ -13,7 +13,7 @@ function computeSHA256(buffer) {
 
 async function runTests() {
   console.log('=============================================================');
-  console.log('  SS PHOTOGRAPHY — COMPREHENSIVE LIVE PRODUCTION TEST SUITE  ');
+  console.log('  VOWLENS STUDIO — COMPREHENSIVE LIVE PRODUCTION TEST SUITE  ');
   console.log('=============================================================\n');
 
   // Test 1: Cosine Similarity

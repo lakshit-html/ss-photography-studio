@@ -1,18 +1,23 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getHostConfig, saveHostConfig, getLocalIPv4 } from '@/lib/tunnel';
-import { requireAdminFromRequest } from '@/lib/auth';
+import { requireAdminFromRequest, writeAuditLog } from '@/lib/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const config = getHostConfig();
+    const admin = await requireAdminFromRequest(req);
+    if (!admin) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const config = getHostConfig(req);
     return NextResponse.json({
       ...config,
       detectedLanIp: getLocalIPv4(),
     });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to read host configuration' }, { status: 500 });
   }
 }
 
@@ -29,14 +34,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Valid active URL is required' }, { status: 400 });
     }
 
-    const updated = saveHostConfig(activeUrl, mode);
+    const validMode = ['CLOUDFLARE_TUNNEL', 'LOCAL_WIFI', 'VERCEL_CLOUD', 'CUSTOM'].includes(mode)
+      ? mode
+      : 'CUSTOM';
+
+    const updated = saveHostConfig(activeUrl, validMode);
+    await writeAuditLog({
+      studioId: admin.studioId,
+      actorEmail: admin.email,
+      action: 'HOST_URL_UPDATED',
+      details: updated.activeUrl,
+    });
 
     return NextResponse.json({
       success: true,
       config: updated,
-      message: `Active guest host updated to: ${updated.activeUrl}. All QR codes now point here!`,
+      message: `Active guest host updated to: ${updated.activeUrl}.`,
     });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: err.message || 'Invalid host URL' }, { status: 400 });
   }
 }

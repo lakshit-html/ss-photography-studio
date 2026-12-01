@@ -1,206 +1,171 @@
 import React from 'react';
 import Link from 'next/link';
-import Image from 'next/image';
+import {
+  Camera,
+  Cpu,
+  HardDrive,
+  QrCode,
+  ShieldCheck,
+  Sparkles,
+  ArrowRight,
+  Laptop,
+  Smartphone,
+} from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
-import { Camera, Sparkles, ArrowRight, Check, Heart, QrCode } from 'lucide-react';
 
 export default function HomePage() {
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-[#1A1918] flex flex-col font-sans selection:bg-amber-100 selection:text-amber-900">
+    <div className="min-h-screen bg-[#10131C] text-[#F5F1E8] flex flex-col">
       <Navbar />
 
-      {/* Hero Section */}
-      <section className="relative min-h-[92vh] flex items-center justify-center overflow-hidden">
-        {/* Cinematic Background Image */}
-        <div className="absolute inset-0 z-0">
-          <Image
-            src="https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=2000&q=85"
-            alt="SS Photography Wedding Atelier"
-            fill
-            priority
-            className="object-cover object-center scale-100 transition-transform duration-1000"
-          />
-          <div className="absolute inset-0 bg-black/45" />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/20 to-transparent" />
-        </div>
-
-        {/* Hero Content */}
-        <div className="relative z-10 max-w-4xl mx-auto px-6 text-center space-y-8 pt-24 pb-16 text-white">
-          <span className="inline-block text-xs uppercase tracking-[0.3em] font-semibold text-amber-300 font-sans">
-            Fine Art Wedding Atelier
-          </span>
-
-          <h1 className="font-serif text-4xl sm:text-6xl lg:text-7xl font-bold tracking-tight text-white leading-[1.12]">
-            Timeless Elegance, <br />
-            <span className="italic font-normal text-amber-200">Unscripted Emotion.</span>
-          </h1>
-
-          <p className="max-w-xl mx-auto text-sm sm:text-base text-[#D5D2CD] leading-relaxed font-light tracking-wide">
-            SS Photography documents celebrations of love across the world with cinematic distinction.
-            Captured on full-frame Nikon optical rigs with instant guest photo discovery.
-          </p>
-
-          <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-4">
-            <Link
-              href="/portfolio"
-              className="w-full sm:w-auto px-8 py-4 rounded-full bg-white text-black font-semibold text-xs uppercase tracking-[0.2em] hover:bg-amber-100 transition-all shadow-xl"
-            >
-              View Selected Stories
-            </Link>
-
-            <Link
-              href="/contact"
-              className="w-full sm:w-auto px-8 py-4 rounded-full border border-white/40 bg-black/30 backdrop-blur-md text-white font-semibold text-xs uppercase tracking-[0.2em] hover:bg-white hover:text-black transition-all"
-            >
-              Inquire Availability
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      {/* Guest Discovery Callout */}
-      <section className="bg-[#181716] text-white py-12 border-b border-[#2A2928]">
-        <div className="max-w-7xl mx-auto px-6 lg:px-12 flex flex-col sm:flex-row items-center justify-between gap-6">
-          <div className="flex items-center space-x-4 text-center sm:text-left">
-            <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0 mx-auto sm:mx-0">
-              <QrCode className="w-6 h-6" />
+      <main className="flex-1 pt-28">
+        {/* Hero */}
+        <section className="max-w-7xl mx-auto px-6 lg:px-10 py-16 lg:py-24 grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+          <div className="lg:col-span-7 space-y-6">
+            <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#181C26] border border-[#2B3142] text-xs font-medium text-[#C9A96E]">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>Windows Desktop Studio + Private Guest Discovery</span>
             </div>
-            <div>
-              <p className="text-xs uppercase tracking-widest text-amber-400 font-semibold">Attending a Wedding?</p>
-              <h3 className="font-serif text-lg font-bold text-white mt-0.5">Find Your Photographs Instantly</h3>
-              <p className="text-xs text-[#888888]">
-                Scan the QR code displayed on your table easel to find your photos using a quick selfie.
-              </p>
+
+            <h1 className="text-4xl sm:text-5xl lg:text-6xl font-serif font-bold tracking-tight leading-[1.08] text-[#F5F1E8]">
+              Every moment.
+              <br />
+              <span className="text-[#C9A96E]">Every guest.</span> Found.
+            </h1>
+
+            <p className="text-base sm:text-lg text-[#9CA3AF] max-w-2xl leading-relaxed">
+              VowLens empowers wedding photographers and studios to import camera shots, index faces locally on their Windows PC, archive originals to their own Google Drive, and deliver instant QR selfie galleries without paying recurring per-photo cloud fees.
+            </p>
+
+            <div className="flex flex-wrap gap-3.5 pt-2">
+              <Link
+                href="/admin/register"
+                className="px-6 py-3.5 rounded-xl bg-[#C9A96E] hover:bg-[#D8BC87] text-[#10131C] font-semibold text-sm flex items-center gap-2 transition-colors"
+              >
+                <span>Launch VowLens Studio</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                href="/admin/login"
+                className="px-6 py-3.5 rounded-xl bg-[#181C26] border border-[#2B3142] hover:border-[#C9A96E]/60 text-[#F5F1E8] font-medium text-sm transition-colors"
+              >
+                Studio Sign In
+              </Link>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2 text-xs text-[#888888]">
-            <Sparkles className="w-4 h-4 text-amber-400" />
-            <span>Smart In-Memory AI Face Search</span>
-          </div>
-        </div>
-      </section>
-
-      {/* Selected Portfolio Showcase */}
-      <section className="py-28 max-w-7xl mx-auto px-6 lg:px-12 w-full space-y-16">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-6 border-b border-[#E6E2D8] pb-8">
-          <div>
-            <span className="text-[11px] font-semibold uppercase tracking-[0.3em] text-amber-800">
-              Curated Heirlooms
-            </span>
-            <h2 className="font-serif text-3xl sm:text-5xl font-bold text-[#1A1918] tracking-tight mt-2">
-              Recent Wedding Stories
-            </h2>
-          </div>
-          <Link
-            href="/portfolio"
-            className="inline-flex items-center space-x-2 text-xs uppercase tracking-widest font-bold text-[#1A1918] hover:text-amber-800 transition-colors"
-          >
-            <span>Explore Complete Portfolio</span>
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-          {[
-            {
-              title: 'Palace Celebration',
-              location: 'Rajasthan',
-              img: 'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1200&q=80',
-            },
-            {
-              title: 'Coastal Vows at Dusk',
-              location: 'Goa',
-              img: 'https://images.unsplash.com/photo-1511285560929-80b456fea0bc?auto=format&fit=crop&w=1200&q=80',
-            },
-            {
-              title: 'Sacred Rituals & Sindoor',
-              location: 'Heritage Haveli',
-              img: 'https://images.unsplash.com/photo-1606800052052-a08af7148866?auto=format&fit=crop&w=1200&q=80',
-            },
-          ].map((item, idx) => (
-            <div
-              key={idx}
-              className="group cursor-pointer space-y-4"
-            >
-              <div className="relative aspect-[4/5] rounded-2xl overflow-hidden bg-[#EAE6DF] border border-[#E0DCD4]">
-                <Image
-                  src={item.img}
-                  alt={item.title}
-                  fill
-                  className="object-cover group-hover:scale-105 transition-transform duration-700"
-                />
+          <div className="lg:col-span-5">
+            <div className="bg-[#181C26] border border-[#2B3142] rounded-3xl p-6 sm:p-8 space-y-5 shadow-2xl">
+              <div className="flex items-center justify-between border-b border-[#2B3142] pb-4">
+                <span className="text-xs font-medium text-[#C9A96E] uppercase tracking-widest">
+                  Hybrid Studio Architecture
+                </span>
+                <span className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/30 text-emerald-300">
+                  CPU ONNX Ready
+                </span>
               </div>
-              <div className="space-y-1">
-                <span className="text-[10px] uppercase tracking-widest text-amber-800 font-semibold">{item.location}</span>
-                <h3 className="font-serif text-xl font-bold text-[#1A1918]">{item.title}</h3>
+
+              <div className="space-y-4">
+                {[
+                  {
+                    icon: Laptop,
+                    title: '1. Local Windows Processing',
+                    desc: 'YuNet face detection + SFace 128D embeddings run on Core i3+ / 8 GB RAM Windows PCs without GPUs.',
+                  },
+                  {
+                    icon: HardDrive,
+                    title: '2. Studio-Owned Google Drive',
+                    desc: 'Resumable 2 MiB chunked sync directly into your own Drive folders using minimal drive.file access.',
+                  },
+                  {
+                    icon: Smartphone,
+                    title: '3. Zero-App Guest QR Search',
+                    desc: 'Wedding guests scan a branded reception QR card, take a selfie, and download their memories.',
+                  },
+                ].map((step) => {
+                  const Icon = step.icon;
+                  return (
+                    <div
+                      key={step.title}
+                      className="p-4 rounded-2xl bg-[#10131C] border border-[#2B3142] flex items-start gap-3.5"
+                    >
+                      <div className="w-9 h-9 rounded-xl bg-[#C9A96E]/10 border border-[#C9A96E]/30 flex items-center justify-center text-[#C9A96E] shrink-0">
+                        <Icon className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <h2 className="text-sm font-serif font-semibold text-[#F5F1E8]">{step.title}</h2>
+                        <p className="text-xs text-[#9CA3AF] mt-1 leading-relaxed">{step.desc}</p>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
-          ))}
-        </div>
-      </section>
+          </div>
+        </section>
 
-      {/* Craft & Philosophy */}
-      <section className="py-24 bg-[#F2EFE9] border-y border-[#E6E2D8]">
-        <div className="max-w-5xl mx-auto px-6 text-center space-y-8">
-          <span className="text-[11px] font-semibold uppercase tracking-[0.3em] text-amber-800">
-            Our Philosophy
-          </span>
-          <h2 className="font-serif text-3xl sm:text-4xl font-bold text-[#1A1918] max-w-2xl mx-auto leading-snug">
-            "We believe the most poignant photographs are not posed, but felt."
-          </h2>
-          <p className="text-xs sm:text-sm text-[#666666] max-w-xl mx-auto leading-relaxed">
-            From quiet glances exchanged before the ceremony to the kinetic joy of the reception dance floor,
-            our discreet dual-photographer coverage allows family and friends to be fully present.
-          </p>
-
-          <div className="pt-4 grid grid-cols-1 sm:grid-cols-3 gap-6 text-left">
-            <div className="p-6 rounded-2xl bg-white border border-[#E6E2D8] space-y-2">
-              <Camera className="w-5 h-5 text-amber-800" />
-              <h4 className="font-serif font-bold text-sm text-[#1A1918]">Nikon Full-Frame Precision</h4>
-              <p className="text-xs text-[#777777] leading-relaxed">
-                Exceptional dynamic range in low-light mandaps and candlelit receptions.
+        {/* Core Pillars */}
+        <section className="border-t border-[#2B3142] bg-[#181C26]/40 py-20">
+          <div className="max-w-7xl mx-auto px-6 lg:px-10 space-y-12">
+            <div className="max-w-2xl space-y-2">
+              <h2 className="text-3xl font-serif font-bold text-[#F5F1E8]">
+                Built for Real Wedding Studios
+              </h2>
+              <p className="text-sm text-[#9CA3AF]">
+                One-time software licensing, studio data isolation, and predictable free-tier transparency.
               </p>
             </div>
 
-            <div className="p-6 rounded-2xl bg-white border border-[#E6E2D8] space-y-2">
-              <Sparkles className="w-5 h-5 text-amber-800" />
-              <h4 className="font-serif font-bold text-sm text-[#1A1918]">AI Guest Photo Discovery</h4>
-              <p className="text-xs text-[#777777] leading-relaxed">
-                Guests find their captures on the same day without waiting months for album distribution.
-              </p>
-            </div>
-
-            <div className="p-6 rounded-2xl bg-white border border-[#E6E2D8] space-y-2">
-              <Check className="w-5 h-5 text-amber-800" />
-              <h4 className="font-serif font-bold text-sm text-[#1A1918]">Lossless Heirlooms</h4>
-              <p className="text-xs text-[#777777] leading-relaxed">
-                Full-resolution uncompressed digital negatives delivered to the bride and groom.
-              </p>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+              {[
+                {
+                  icon: Camera,
+                  title: 'Camera & Tether Watch',
+                  body: 'Drop SD card exports or tethered Nikon/Canon shoots into a watched folder. Duplicate SHA-256 detection prevents double indexing.',
+                },
+                {
+                  icon: Cpu,
+                  title: 'Calibrated CPU AI',
+                  body: 'Bounded ONNX workers protect 8 GB RAM laptops during busy reception coverage while delivering accurate selfie matching.',
+                },
+                {
+                  icon: QrCode,
+                  title: 'Print-Ready QR Posters',
+                  body: 'Generate Warm Ivory or Midnight Navy vector posters and live-toggle guest access or watermark-only downloads anytime.',
+                },
+                {
+                  icon: ShieldCheck,
+                  title: 'Biometric Privacy First',
+                  body: 'Guest selfies are processed strictly in RAM and never saved to disk. Event access defaults to Search-Only privacy mode.',
+                },
+                {
+                  icon: HardDrive,
+                  title: 'Verified Studio Backups',
+                  body: 'Create SHA-256 verified metadata snapshots before reindexing or software upgrades, keeping originals untouched.',
+                },
+                {
+                  icon: Sparkles,
+                  title: 'Offline-Ready Ed25519 License',
+                  body: 'Activate once with a vendor-issued signed key. No mandatory monthly SaaS bill or central storage lock-in.',
+                },
+              ].map((card) => {
+                const Icon = card.icon;
+                return (
+                  <div
+                    key={card.title}
+                    className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-6 space-y-3"
+                  >
+                    <Icon className="w-5 h-5 text-[#C9A96E]" />
+                    <h3 className="text-base font-serif font-semibold text-[#F5F1E8]">{card.title}</h3>
+                    <p className="text-xs text-[#9CA3AF] leading-relaxed">{card.body}</p>
+                  </div>
+                );
+              })}
             </div>
           </div>
-        </div>
-      </section>
-
-      {/* Direct Contact Callout */}
-      <section className="py-24 max-w-3xl mx-auto px-6 text-center space-y-6">
-        <h2 className="font-serif text-3xl sm:text-4xl font-bold text-[#1A1918]">
-          Let Us Tell Your Story
-        </h2>
-        <p className="text-xs sm:text-sm text-[#666666] leading-relaxed">
-          We accept a strictly limited number of wedding commissions annually to ensure our uncompromising dedication to each couple.
-        </p>
-        <div className="pt-2">
-          <Link
-            href="/contact"
-            className="inline-flex items-center space-x-2 px-8 py-4 rounded-full bg-[#1A1918] text-white font-semibold text-xs uppercase tracking-[0.2em] hover:bg-amber-800 transition-all shadow-lg"
-          >
-            <span>Inquire for Your Date</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </Link>
-        </div>
-      </section>
+        </section>
+      </main>
 
       <Footer />
     </div>

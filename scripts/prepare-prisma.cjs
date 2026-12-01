@@ -13,7 +13,7 @@ if (!process.env.DATABASE_URL) {
         process.env.DATABASE_URL = match[1];
       }
     }
-  } catch (e) {
+  } catch {
     // ignore
   }
 }
@@ -48,11 +48,11 @@ try {
   process.exit(1);
 }
 
-// 3. If connected to PostgreSQL (Vercel / Supabase / Neon), sync the database schema
-if (isPostgres) {
-  console.log('[Prisma Config] Syncing PostgreSQL database schema (prisma db push)...');
+// 3. If connected to PostgreSQL, sync schema safely without --accept-data-loss
+if (isPostgres && process.env.VOWLENS_AUTO_DB_PUSH === 'true') {
+  console.log('[Prisma Config] Syncing PostgreSQL database schema safely (prisma db push)...');
   try {
-    execSync('npx prisma db push --skip-generate --accept-data-loss', {
+    execSync('npx prisma db push --skip-generate', {
       stdio: 'inherit',
       env: process.env,
     });

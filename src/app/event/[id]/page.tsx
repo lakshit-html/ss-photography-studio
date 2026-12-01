@@ -1,619 +1,740 @@
 'use client';
 
-import React, { useState, useEffect, useRef } from 'react';
-import Image from 'next/image';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useParams } from 'next/navigation';
 import Link from 'next/link';
 import JSZip from 'jszip';
-import confetti from 'canvas-confetti';
 import {
   Camera,
+  Upload,
+  Search,
   Sparkles,
   Download,
-  Upload,
   RefreshCw,
+  X,
   CheckCircle2,
   AlertCircle,
-  Eye,
-  X,
   Lock,
-  ArrowLeft,
   Calendar,
   MapPin,
+  ChevronLeft,
+  ChevronRight,
+  Package,
   ShieldCheck,
-  Share2,
+  Images,
 } from 'lucide-react';
+import VowLensLogo from '@/components/VowLensLogo';
 
-interface EventData {
+interface EventInfo {
   id: string;
+  studioName: string;
+  studioLogoUrl?: string | null;
   title: string;
   slug: string;
-  brideName?: string;
-  groomName?: string;
+  eventType: string;
+  brideName?: string | null;
+  groomName?: string | null;
   eventDate: string;
-  location?: string;
-  coverPhoto?: string;
-  description?: string;
+  location?: string | null;
+  coverPhoto?: string | null;
+  description?: string | null;
+  status: string;
   allowGuestDownloads: boolean;
   downloadWatermarkedOnly: boolean;
+  requirePrivacyConsent: boolean;
+  privacyMode: 'SEARCH_ONLY' | 'EVENT_GALLERY';
+  photoCount: number;
   photos: PhotoItem[];
 }
 
 interface PhotoItem {
   id: string;
   filename: string;
-  originalUrl: string;
+  originalUrl?: string | null;
   previewUrl: string;
-  thumbnailUrl: string;
-  fileSize: number;
-  width?: number;
-  height?: number;
-  faceCount: number;
+  thumbnailUrl?: string | null;
   similarityScore?: number;
+  createdAt: string;
 }
 
-export default function GuestEventPage({ params }: { params: { id: string } }) {
-  const { id } = params;
-  const [event, setEvent] = useState<EventData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+const PAGE_SIZE = 24;
 
-  // Guest Face Search State
-  const [isSearching, setIsSearching] = useState(false);
+export default function GuestEventPage() {
+  const params = useParams();
+  const idOrSlug = params?.id as string;
+
+  const [event, setEvent] = useState<EventInfo | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  const [viewMode, setViewMode] = useState<'SELFIE' | 'GALLERY'>('SELFIE');
+  const [consentAccepted, setConsentAccepted] = useState(false);
+
+  const [selfiePreview, setSelfiePreview] = useState<string | null>(null);
+  const [selfieFile, setSelfieFile] = useState<File | null>(null);
   const [cameraActive, setCameraActive] = useState(false);
-  const [searchStep, setSearchStep] = useState<'IDLE' | 'CAPTURE' | 'PROCESSING' | 'RESULTS'>('IDLE');
-  const [matchedPhotos, setMatchedPhotos] = useState<PhotoItem[]>([]);
+
+  const [searching, setSearching] = useState(false);
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'MATCHES' | 'ALL'>('MATCHES');
-  const [selectedPhoto, setSelectedPhoto] = useState<PhotoItem | null>(null);
-  const [isZipping, setIsZipping] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [matchedPhotos, setMatchedPhotos] = useState<PhotoItem[] | null>(null);
+  const [allowDownloads, setAllowDownloads] = useState(true);
+  const [allowOriginals, setAllowOriginals] = useState(true);
+
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+  const [downloadingZip, setDownloadingZip] = useState(false);
+  const [zipProgress, setZipProgress] = useState('');
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 1. Fetch Event Details
-  useEffect(() => {
-    async function loadEvent() {
-      try {
-        setLoading(true);
-        const res = await fetch(`/api/events/${id}`);
-        if (!res.ok) throw new Error('Event not found or has expired.');
-        const data = await res.json();
-        setEvent(data);
-      } catch (err: any) {
-        setError(err.message || 'Failed to load wedding gallery');
-      } finally {
-        setLoading(false);
-      }
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
     }
-    loadEvent();
-  }, [id]);
+    setCameraActive(false);
+  }, []);
 
-  // Clean up camera stream on unmount
   useEffect(() => {
     return () => {
       stopCamera();
     };
-  }, []);
+  }, [stopCamera]);
+
+  useEffect(() => {
+    if (!idOrSlug) return;
+    setLoading(true);
+    setLoadError(null);
+    fetch(`/api/events/${encodeURIComponent(idOrSlug)}`)
+      .then(async (res) => {
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || 'This wedding gallery is unavailable.');
+        }
+        setEvent(data);
+        setAllowDownloads(!!data.allowGuestDownloads);
+        setAllowOriginals(!data.downloadWatermarkedOnly);
+        if (!data.requirePrivacyConsent) {
+          setConsentAccepted(true);
+        }
+      })
+      .catch((err) => {
+        setLoadError(err.message || 'Gallery could not be opened.');
+      })
+      .finally(() => setLoading(false));
+  }, [idOrSlug]);
+
+  const activePhotos: PhotoItem[] =
+    viewMode === 'GALLERY' && event?.privacyMode === 'EVENT_GALLERY'
+      ? event.photos || []
+      : matchedPhotos || [];
+
+  const visiblePhotos = activePhotos.slice(0, visibleCount);
+
+  useEffect(() => {
+    if (lightboxIdx === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxIdx(null);
+      if (e.key === 'ArrowRight') {
+        setLightboxIdx((i) => (i === null ? null : (i + 1) % activePhotos.length));
+      }
+      if (e.key === 'ArrowLeft') {
+        setLightboxIdx((i) => (i === null ? null : (i - 1 + activePhotos.length) % activePhotos.length));
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightboxIdx, activePhotos.length]);
 
   const startCamera = async () => {
+    setSearchError(null);
     try {
-      setCameraActive(true);
-      setSearchStep('CAPTURE');
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 640 } },
+        video: { facingMode: 'user', width: { ideal: 1080 }, height: { ideal: 1080 } },
         audio: false,
       });
       streamRef.current = stream;
-      if (videoRef.current) {
-        videoRef.current.srcObject = stream;
-        videoRef.current.play();
-      }
-    } catch (err) {
-      console.warn('Camera access denied or unavailable:', err);
-      setCameraActive(false);
-      alert('Camera access was not granted. You can still upload a selfie from your photo library!');
+      setCameraActive(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = stream;
+        }
+      }, 60);
+    } catch {
+      setSearchError('Camera permission unavailable. Please upload a clear selfie from your phone instead.');
     }
   };
 
-  const stopCamera = () => {
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((track) => track.stop());
-      streamRef.current = null;
-    }
-    setCameraActive(false);
-  };
-
-  const captureSelfieFromVideo = () => {
+  const captureSelfie = () => {
     if (!videoRef.current) return;
+    const video = videoRef.current;
     const canvas = document.createElement('canvas');
-    canvas.width = videoRef.current.videoWidth || 640;
-    canvas.height = videoRef.current.videoHeight || 640;
+    const vw = video.videoWidth || 720;
+    const vh = video.videoHeight || 720;
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(vw, vh));
+    canvas.width = Math.round(vw * scale);
+    canvas.height = Math.round(vh * scale);
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    // Capture natural optical orientation for neural face embedding
-    ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-
-    const base64 = canvas.toDataURL('image/jpeg', 0.85);
-    stopCamera();
-    processSelfie(base64);
+    if (ctx) {
+      ctx.translate(canvas.width, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+      setSelfiePreview(dataUrl);
+      setSelfieFile(null);
+      stopCamera();
+    }
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
+    if (file.size > 5 * 1024 * 1024) {
+      setSearchError('Please choose a selfie under 5 MB.');
+      return;
+    }
+    setSearchError(null);
+    setSelfieFile(file);
     const reader = new FileReader();
-    reader.onload = (event) => {
-      const base64 = event.target?.result as string;
-      stopCamera();
-      processSelfie(base64);
-    };
+    reader.onload = () => setSelfiePreview(String(reader.result));
     reader.readAsDataURL(file);
   };
 
-  const processSelfie = async (selfieBase64: string) => {
+  const runSelfieMatch = async () => {
+    if (!event) return;
+    if (event.requirePrivacyConsent && !consentAccepted) {
+      setSearchError('Please accept the privacy notice below before searching.');
+      return;
+    }
+    if (!selfieFile && !selfiePreview) {
+      setSearchError('Take or upload a clear selfie first.');
+      return;
+    }
+
+    setSearching(true);
+    setSearchError(null);
+    setSearchMessage(null);
+    setMatchedPhotos(null);
+    setVisibleCount(PAGE_SIZE);
+
     try {
-      setIsSearching(true);
-      setSearchStep('PROCESSING');
-      setSearchMessage(null);
+      const fd = new FormData();
+      fd.append('eventId', event.id);
+      fd.append('consentAccepted', String(consentAccepted));
+      if (selfieFile) {
+        fd.append('selfie', selfieFile);
+      } else if (selfiePreview) {
+        fd.append('selfieBase64', selfiePreview);
+      }
 
-      const formData = new FormData();
-      formData.append('eventId', event?.id || id);
-      formData.append('selfieBase64', selfieBase64);
-      formData.append('threshold', '0.42'); // Optimal calibrated sensitivity for 5-point aligned SFace
-
-      const res = await fetch('/api/face/match', {
-        method: 'POST',
-        body: formData,
-      });
-
+      const res = await fetch('/api/face/match', { method: 'POST', body: fd });
       const data = await res.json();
-
       if (!res.ok) {
-        throw new Error(data.error || 'Face search failed.');
+        throw new Error(data.error || 'Could not complete selfie search.');
       }
 
+      setViewMode('SELFIE');
+      setAllowDownloads(data.allowGuestDownloads ?? event.allowGuestDownloads);
+      setAllowOriginals(data.allowOriginalDownload ?? !event.downloadWatermarkedOnly);
       setMatchedPhotos(data.matches || []);
-      setSearchStep('RESULTS');
-      setActiveTab('MATCHES');
-
-      if (data.matches && data.matches.length > 0) {
-        confetti({
-          particleCount: 75,
-          spread: 70,
-          origin: { y: 0.6 },
-          colors: ['#D4AF37', '#B88E56', '#FFFFFF'],
-        });
-      } else {
-        setSearchMessage(data.message || 'No photos found matching your face in this event yet.');
-      }
+      setSearchMessage(data.message || null);
     } catch (err: any) {
-      setSearchStep('IDLE');
-      alert(err.message || 'Face detection error. Please try another selfie.');
+      setSearchError(err.message || 'Face search failed. Please retry.');
     } finally {
-      setIsSearching(false);
+      setSearching(false);
     }
   };
 
-  const downloadSinglePhoto = async (photo: PhotoItem) => {
-    const downloadUrl = photo.originalUrl || photo.previewUrl;
-    const a = document.createElement('a');
-    a.href = downloadUrl;
-    a.download = `${event?.slug || 'wedding'}_${photo.filename}`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
+  const getDownloadUrl = (photo: PhotoItem) => {
+    if (allowOriginals && photo.originalUrl) {
+      return photo.originalUrl.includes('?')
+        ? `${photo.originalUrl}&download=true`
+        : `${photo.originalUrl}?download=true`;
+    }
+    return photo.previewUrl;
   };
 
-  const downloadAllMatchedZip = async () => {
-    if (matchedPhotos.length === 0) return;
+  const downloadSinglePhoto = async (photo: PhotoItem) => {
+    if (!allowDownloads) return;
     try {
-      setIsZipping(true);
-      const zip = new JSZip();
-      const folder = zip.folder(`${event?.slug || 'wedding'}-my-photos`);
-
-      for (let i = 0; i < matchedPhotos.length; i++) {
-        const p = matchedPhotos[i];
-        const url = p.originalUrl || p.previewUrl;
-        const res = await fetch(url);
-        const blob = await res.blob();
-        folder?.file(p.filename, blob);
-      }
-
-      const content = await zip.generateAsync({ type: 'blob' });
+      const response = await fetch(getDownloadUrl(photo));
+      if (!response.ok) throw new Error('Download unavailable');
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
-      a.href = URL.createObjectURL(content);
-      a.download = `${event?.slug || 'wedding'}-my-photos.zip`;
+      a.href = url;
+      a.download = photo.filename || `vowlens-${photo.id}.jpg`;
       document.body.appendChild(a);
       a.click();
-      document.body.removeChild(a);
-    } catch (err) {
-      console.error('ZIP error:', err);
-      alert('Failed to bundle photos into ZIP. You can still download photos individually.');
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {
+      window.open(photo.previewUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  const downloadAllZip = async () => {
+    if (!allowDownloads || activePhotos.length === 0) return;
+    setDownloadingZip(true);
+    setZipProgress('Preparing album archive...');
+    try {
+      const zip = new JSZip();
+      const targetList = activePhotos.slice(0, 60);
+      for (let i = 0; i < targetList.length; i++) {
+        const photo = targetList[i];
+        setZipProgress(`Packing ${i + 1} of ${targetList.length}...`);
+        const res = await fetch(getDownloadUrl(photo));
+        if (res.ok) {
+          const blob = await res.blob();
+          const baseName = (photo.filename || `photo-${i + 1}.jpg`).replace(/\.[^.]+$/, '');
+          zip.file(`${i + 1}_${baseName}.jpg`, blob);
+        }
+      }
+      setZipProgress('Creating ZIP download...');
+      const archive = await zip.generateAsync({ type: 'blob' });
+      const url = URL.createObjectURL(archive);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${event?.slug || 'wedding'}-photos.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
     } finally {
-      setIsZipping(false);
+      setDownloadingZip(false);
+      setZipProgress('');
     }
   };
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] text-white flex flex-col items-center justify-center space-y-4">
-        <RefreshCw className="w-8 h-8 text-brand-400 animate-spin" />
-        <p className="font-serif text-lg tracking-widest text-[#AAAAAA]">ACCESSING WEDDING GALLERY...</p>
+      <div className="min-h-screen bg-[#10131C] text-[#F5F1E8] flex flex-col items-center justify-center p-6 space-y-4">
+        <div className="w-10 h-10 rounded-full border-2 border-[#C9A96E] border-t-transparent animate-spin" />
+        <p className="text-sm text-[#9CA3AF]">Opening your wedding gallery...</p>
       </div>
     );
   }
 
-  if (error || !event) {
+  if (loadError || !event) {
     return (
-      <div className="min-h-screen bg-[#0A0A0A] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
-        <AlertCircle className="w-12 h-12 text-red-400" />
-        <h1 className="font-serif text-2xl font-bold">Gallery Unavailable</h1>
-        <p className="text-xs text-[#888888] max-w-sm">{error || 'This wedding gallery could not be found.'}</p>
-        <Link href="/" className="px-6 py-2.5 rounded-full bg-brand-500 text-white text-xs uppercase tracking-widest">
-          Return Home
-        </Link>
+      <div className="min-h-screen bg-[#10131C] text-[#F5F1E8] flex flex-col items-center justify-center p-6">
+        <div className="max-w-md w-full bg-[#181C26] border border-[#2B3142] rounded-3xl p-8 text-center space-y-5">
+          <div className="w-12 h-12 rounded-2xl bg-[#10131C] border border-[#2B3142] flex items-center justify-center mx-auto text-[#C9A96E]">
+            <Lock className="w-6 h-6" />
+          </div>
+          <h1 className="text-2xl font-serif font-bold text-[#F5F1E8]">Gallery Unavailable</h1>
+          <p className="text-sm text-[#9CA3AF] leading-relaxed">
+            {loadError || 'This gallery could not be found or guest access has been closed.'}
+          </p>
+          <Link
+            href="/"
+            className="inline-flex px-5 py-2.5 rounded-xl bg-[#C9A96E] text-[#10131C] font-semibold text-xs"
+          >
+            Return to VowLens
+          </Link>
+        </div>
       </div>
     );
   }
-
-  const dateFormatted = new Date(event.eventDate).toLocaleDateString('en-US', {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-    year: 'numeric',
-  });
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white flex flex-col">
-      {/* Top Banner Branding */}
-      <header className="border-b border-[#1F1F1F] bg-[#0D0D0D]/90 backdrop-blur-md sticky top-0 z-40 px-6 py-4 flex items-center justify-between">
-        <Link href="/" className="flex items-center space-x-2 text-xs uppercase tracking-widest text-[#888888] hover:text-white transition-colors">
-          <ArrowLeft className="w-4 h-4" />
-          <span className="hidden sm:inline">SS Photography</span>
-        </Link>
-        <div className="text-center">
-          <span className="font-serif text-sm sm:text-base font-bold tracking-[0.2em] text-white">
-            SS PHOTOGRAPHY
+    <div className="min-h-screen bg-[#10131C] text-[#F5F1E8] flex flex-col">
+      {/* Studio & VowLens Guest Header */}
+      <header className="sticky top-0 z-40 bg-[#10131C]/90 backdrop-blur-md border-b border-[#2B3142] px-4 sm:px-8 py-3.5">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
+            {event.studioLogoUrl ? (
+              <img
+                src={event.studioLogoUrl}
+                alt={event.studioName}
+                className="w-9 h-9 rounded-lg object-contain bg-[#181C26] border border-[#2B3142] p-0.5 shrink-0"
+              />
+            ) : (
+              <VowLensLogo variant="icon" size="sm" />
+            )}
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-[#C9A96E] truncate">{event.studioName}</p>
+              <p className="text-xs text-[#9CA3AF] truncate">{event.title}</p>
+            </div>
+          </div>
+
+          <span className="hidden sm:inline-flex items-center gap-1.5 text-[11px] text-[#9CA3AF] px-3 py-1 rounded-full bg-[#181C26] border border-[#2B3142]">
+            <ShieldCheck className="w-3.5 h-3.5 text-[#C9A96E]" />
+            <span>Private VowLens Guest Search</span>
           </span>
-          <p className="text-[9px] uppercase tracking-[0.3em] text-brand-400 font-sans">
-            AI Guest Gallery
-          </p>
         </div>
-        <button
-          onClick={() => {
-            if (navigator.share) {
-              navigator.share({ title: event.title, url: window.location.href });
-            } else {
-              navigator.clipboard.writeText(window.location.href);
-              alert('Gallery link copied to clipboard!');
-            }
-          }}
-          className="p-2 rounded-full bg-[#181818] text-[#AAAAAA] hover:text-white"
-          title="Share Gallery Link"
-        >
-          <Share2 className="w-4 h-4" />
-        </button>
       </header>
 
-      {/* Event Hero */}
-      <section className="relative min-h-[45vh] sm:min-h-[55vh] flex items-end overflow-hidden pb-12">
-        <div className="absolute inset-0 z-0">
-          <Image
-            src={event.coverPhoto || 'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1600&q=80'}
-            alt={event.title}
-            fill
-            priority
-            className="object-cover object-center"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#0A0A0A] via-[#0A0A0A]/60 to-transparent" />
-        </div>
-
-        <div className="relative z-10 max-w-5xl mx-auto px-6 w-full space-y-4">
-          <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-brand-500/20 border border-brand-500/40 backdrop-blur-md text-brand-300 text-[10px] uppercase tracking-widest font-semibold">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-8 py-8 space-y-10">
+        {/* Event Hero Banner */}
+        <section className="relative overflow-hidden rounded-3xl bg-[#181C26] border border-[#2B3142] p-6 sm:p-10 text-center space-y-4">
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#C9A96E]/10 border border-[#C9A96E]/30 text-[#C9A96E] text-xs font-medium">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>Nikon D750 AI Gallery</span>
+            <span>{event.eventType}</span>
           </div>
-
-          <h1 className="font-serif text-3xl sm:text-5xl font-bold text-white tracking-tight">
+          <h1 className="text-3xl sm:text-5xl font-serif font-bold text-[#F5F1E8] tracking-tight">
             {event.title}
           </h1>
-
-          {(event.brideName || event.groomName) && (
-            <p className="font-serif text-xl sm:text-2xl italic text-brand-300">
-              {event.brideName} {event.groomName ? `& ${event.groomName}` : ''}
-            </p>
-          )}
-
-          <div className="flex flex-wrap items-center gap-4 text-xs text-[#AAAAAA] pt-1">
-            <span className="flex items-center space-x-1.5">
-              <Calendar className="w-4 h-4 text-brand-400" />
-              <span>{dateFormatted}</span>
+          <div className="flex flex-wrap items-center justify-center gap-4 text-xs sm:text-sm text-[#9CA3AF]">
+            <span className="inline-flex items-center gap-1.5">
+              <Calendar className="w-4 h-4 text-[#C9A96E]" />
+              {new Date(event.eventDate).toLocaleDateString('en-US', {
+                month: 'long',
+                day: 'numeric',
+                year: 'numeric',
+              })}
             </span>
             {event.location && (
-              <span className="flex items-center space-x-1.5">
-                <MapPin className="w-4 h-4 text-brand-400" />
-                <span>{event.location}</span>
+              <span className="inline-flex items-center gap-1.5">
+                <MapPin className="w-4 h-4 text-[#C9A96E]" />
+                {event.location}
               </span>
             )}
+            <span className="inline-flex items-center gap-1.5 tabular-nums">
+              <Images className="w-4 h-4 text-[#C9A96E]" />
+              {event.photoCount} photos indexed
+            </span>
           </div>
-        </div>
-      </section>
 
-      {/* Main Interactive Action: Find My Photos */}
-      <main className="max-w-5xl mx-auto px-6 py-8 w-full space-y-12 flex-1">
-        {/* Face Recognition Discovery Box */}
-        <section className="rounded-3xl bg-gradient-to-b from-[#161616] to-[#101010] border border-[#262626] p-6 sm:p-10 shadow-2xl relative overflow-hidden">
-          <div className="absolute top-0 right-0 w-64 h-64 bg-brand-500/5 rounded-full blur-3xl pointer-events-none" />
-
-          {searchStep === 'IDLE' && (
-            <div className="text-center max-w-xl mx-auto space-y-6">
-              <div className="w-14 h-14 rounded-2xl bg-brand-500/10 border border-brand-500/30 flex items-center justify-center text-brand-400 mx-auto">
-                <Sparkles className="w-7 h-7" />
-              </div>
-              <div className="space-y-2">
-                <h2 className="font-serif text-2xl sm:text-3xl font-bold text-white">
-                  Find Your Photos Instantly
-                </h2>
-                <p className="text-xs sm:text-sm text-[#888888] leading-relaxed">
-                  Take a quick selfie or upload a photo of yourself. Our AI will search all {event.photos.length} wedding photographs and show only the photos you appear in!
-                </p>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-center justify-center gap-4 pt-2">
-                <button
-                  onClick={startCamera}
-                  className="w-full sm:w-auto inline-flex items-center justify-center space-x-2 px-8 py-4 rounded-full bg-brand-500 text-white font-medium text-xs uppercase tracking-widest hover:bg-brand-400 shadow-xl shadow-brand-500/20 transition-all"
-                >
-                  <Camera className="w-4 h-4" />
-                  <span>Take Live Selfie</span>
-                </button>
-
-                <label className="w-full sm:w-auto inline-flex items-center justify-center space-x-2 px-8 py-4 rounded-full border border-[#333333] bg-[#1A1A1A] text-white font-medium text-xs uppercase tracking-widest hover:border-brand-500 cursor-pointer transition-all">
-                  <Upload className="w-4 h-4 text-brand-400" />
-                  <span>Upload Photo</span>
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={handleFileUpload}
-                    className="hidden"
-                  />
-                </label>
-              </div>
-
-              <div className="pt-4 flex items-center justify-center space-x-2 text-[11px] text-[#666666]">
-                <ShieldCheck className="w-4 h-4 text-brand-400" />
-                <span>Privacy Guarantee: Your selfie is never stored and is used solely for instant in-memory matching.</span>
-              </div>
-            </div>
-          )}
-
-          {/* Camera Capture View */}
-          {searchStep === 'CAPTURE' && (
-            <div className="flex flex-col items-center space-y-6">
-              <div className="relative w-72 h-72 sm:w-80 sm:h-80 rounded-full overflow-hidden border-4 border-brand-500/80 shadow-2xl bg-black">
-                <video
-                  ref={videoRef}
-                  playsInline
-                  muted
-                  className="w-full h-full object-cover scale-x-[-1]"
-                />
-                {/* Face Framing Overlay Guide */}
-                <div className="absolute inset-4 rounded-full border-2 border-dashed border-white/40 pointer-events-none" />
-              </div>
-
-              <p className="text-xs text-[#888888] tracking-wider uppercase">
-                Align your face inside the circle in good lighting
-              </p>
-
-              <div className="flex items-center space-x-4">
-                <button
-                  onClick={captureSelfieFromVideo}
-                  className="px-8 py-3.5 rounded-full bg-brand-500 text-white font-semibold text-xs uppercase tracking-widest hover:bg-brand-400 transition-all shadow-lg shadow-brand-500/20"
-                >
-                  Snap & Find Photos
-                </button>
-
-                <button
-                  onClick={() => {
-                    stopCamera();
-                    setSearchStep('IDLE');
-                  }}
-                  className="px-6 py-3.5 rounded-full bg-[#222222] text-[#AAAAAA] hover:text-white text-xs uppercase tracking-widest transition-all"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* AI Processing Scanning View */}
-          {searchStep === 'PROCESSING' && (
-            <div className="py-16 text-center space-y-6">
-              <div className="relative w-24 h-24 mx-auto flex items-center justify-center">
-                <div className="absolute inset-0 rounded-full border-4 border-brand-500/20 animate-ping duration-1000" />
-                <div className="w-20 h-20 rounded-full bg-brand-500/10 border-2 border-brand-400 flex items-center justify-center text-brand-400">
-                  <Sparkles className="w-8 h-8 animate-pulse" />
-                </div>
-              </div>
-              <div className="space-y-2">
-                <h3 className="font-serif text-2xl font-bold text-white">Scanning Event Gallery</h3>
-                <p className="text-xs text-[#888888] tracking-widest uppercase">
-                  Extracting 128D facial features & matching against wedding captures...
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* Results Summary Bar */}
-          {searchStep === 'RESULTS' && (
-            <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 border-b border-[#222222] pb-6">
-                <div>
-                  <div className="inline-flex items-center space-x-2 text-brand-400 text-xs font-semibold uppercase tracking-widest">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Facial Search Complete</span>
-                  </div>
-                  <h3 className="font-serif text-2xl font-bold text-white mt-1">
-                    {matchedPhotos.length > 0
-                      ? `We found ${matchedPhotos.length} photo${matchedPhotos.length > 1 ? 's' : ''} of you!`
-                      : 'No Matches Found'}
-                  </h3>
-                </div>
-
-                <div className="flex items-center space-x-3">
-                  {matchedPhotos.length > 0 && (
-                    <button
-                      onClick={downloadAllMatchedZip}
-                      disabled={isZipping}
-                      className="px-6 py-2.5 rounded-full bg-white text-black font-semibold text-xs uppercase tracking-widest hover:bg-brand-400 transition-all flex items-center space-x-1.5 shadow-lg"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>{isZipping ? 'Bundling ZIP...' : 'Download All (.ZIP)'}</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={() => {
-                      setMatchedPhotos([]);
-                      setSearchStep('IDLE');
-                    }}
-                    className="px-5 py-2.5 rounded-full bg-[#222222] text-[#AAAAAA] hover:text-white text-xs uppercase tracking-widest transition-all flex items-center space-x-1.5"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    <span>Try Another Selfie</span>
-                  </button>
-                </div>
-              </div>
-
-              {searchMessage && (
-                <div className="p-4 rounded-xl bg-[#1C1612] border border-brand-500/30 text-xs text-brand-300 text-center">
-                  {searchMessage}
-                </div>
-              )}
+          {event.privacyMode === 'EVENT_GALLERY' && (
+            <div className="pt-2 flex justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => setViewMode('SELFIE')}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  viewMode === 'SELFIE'
+                    ? 'bg-[#C9A96E] text-[#10131C]'
+                    : 'bg-[#10131C] text-[#9CA3AF] border border-[#2B3142]'
+                }`}
+              >
+                Find My Photos
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setViewMode('GALLERY');
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                className={`px-4 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                  viewMode === 'GALLERY'
+                    ? 'bg-[#C9A96E] text-[#10131C]'
+                    : 'bg-[#10131C] text-[#9CA3AF] border border-[#2B3142]'
+                }`}
+              >
+                All Event Photos ({event.photos.length})
+              </button>
             </div>
           )}
         </section>
 
-        {/* Private Matched Gallery Header */}
-        <div className="flex items-center justify-between border-b border-[#222222] pb-4">
-          <div className="flex items-center space-x-3">
-            <span className="font-serif text-lg font-bold text-amber-400">
-              {searchStep === 'RESULTS'
-                ? `Your Matched Photos (${matchedPhotos.length})`
-                : 'Personalized Guest Gallery'}
-            </span>
-          </div>
-
-          <span className="text-[11px] text-[#666666] uppercase tracking-widest hidden sm:inline">
-            Private Face Match
-          </span>
-        </div>
-
-        {/* Gallery Photo Grid — Strict Privacy: Only matched photos are shown */}
-        {searchStep !== 'RESULTS' ? (
-          <div className="py-16 px-6 text-center space-y-4 rounded-3xl bg-[#141414] border border-[#222222] max-w-2xl mx-auto shadow-xl">
-            <div className="w-14 h-14 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400 mx-auto">
-              <ShieldCheck className="w-7 h-7" />
+        {/* Selfie Search Box */}
+        {viewMode === 'SELFIE' && (
+          <section className="max-w-xl mx-auto bg-[#181C26] border border-[#2B3142] rounded-3xl p-6 sm:p-8 space-y-6 shadow-2xl">
+            <div className="text-center space-y-1.5">
+              <h2 className="text-xl sm:text-2xl font-serif font-semibold text-[#F5F1E8]">
+                Take or Upload a Quick Selfie
+              </h2>
+              <p className="text-xs sm:text-sm text-[#9CA3AF]">
+                Face straight toward the camera in clear light to find every moment you appear in.
+              </p>
             </div>
-            <h4 className="font-serif text-2xl font-bold text-white">Private Photo Delivery</h4>
-            <p className="text-xs sm:text-sm text-[#888888] max-w-md mx-auto leading-relaxed">
-              For complete privacy of the wedding couple and attendees, this gallery is strictly personalized. 
-              Take a live selfie or upload your picture above to discover and download only the photographs you appear in.
-            </p>
-          </div>
-        ) : matchedPhotos.length === 0 ? (
-          <div className="py-16 text-center space-y-3 rounded-2xl bg-[#141414] border border-[#222222]">
-            <Camera className="w-8 h-8 text-amber-400 mx-auto" />
-            <h4 className="text-sm font-semibold text-white">No Matching Photos Found</h4>
-            <p className="text-xs text-[#888888] max-w-sm mx-auto">
-              We couldn't detect your face in the current wedding pictures. Please try another clear selfie with good lighting, or check back soon as more captures are uploaded!
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
-            {matchedPhotos.map((photo) => (
-              <div
-                key={photo.id}
-                className="group relative rounded-xl overflow-hidden bg-[#141414] border border-[#222222] aspect-square cursor-pointer"
-                onClick={() => setSelectedPhoto(photo)}
-              >
-                <Image
-                  src={photo.thumbnailUrl || photo.previewUrl}
-                  alt={photo.filename}
-                  fill
-                  className="object-cover group-hover:scale-105 transition-transform duration-500"
-                />
-                <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
 
-                {/* Confidence Badge */}
-                {photo.similarityScore && (
-                  <div className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-amber-500 text-black font-bold text-[9px] uppercase tracking-wider backdrop-blur-md">
-                    {Math.round(photo.similarityScore * 100)}% Match
-                  </div>
-                )}
-
-                {/* Hover Actions */}
-                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between opacity-0 group-hover:opacity-100 transition-opacity">
-                  <span className="text-[10px] text-[#AAAAAA] truncate">{photo.filename}</span>
+            {/* Camera / Preview Viewport */}
+            {cameraActive ? (
+              <div className="space-y-4">
+                <div className="relative aspect-square max-w-xs mx-auto rounded-2xl overflow-hidden bg-black border-2 border-[#C9A96E]">
+                  <video
+                    ref={videoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className="w-full h-full object-cover scale-x-[-1]"
+                  />
+                </div>
+                <div className="flex justify-center gap-3">
                   <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      downloadSinglePhoto(photo);
-                    }}
-                    className="p-1.5 rounded-full bg-white text-black hover:bg-amber-400 transition-colors shadow-md"
-                    title="Download Photo"
+                    type="button"
+                    onClick={captureSelfie}
+                    className="px-6 py-3 rounded-xl bg-[#C9A96E] hover:bg-[#D8BC87] text-[#10131C] font-semibold text-xs flex items-center gap-2"
                   >
-                    <Download className="w-3.5 h-3.5" />
+                    <Camera className="w-4 h-4" />
+                    <span>Capture Selfie</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={stopCamera}
+                    className="px-4 py-3 rounded-xl bg-[#10131C] border border-[#2B3142] text-xs text-[#9CA3AF]"
+                  >
+                    Cancel
                   </button>
                 </div>
               </div>
-            ))}
-          </div>
+            ) : selfiePreview ? (
+              <div className="space-y-4 text-center">
+                <div className="relative w-44 h-44 mx-auto rounded-2xl overflow-hidden border-2 border-[#C9A96E] bg-[#10131C]">
+                  <img src={selfiePreview} alt="Your selfie preview" className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelfiePreview(null);
+                      setSelfieFile(null);
+                      setMatchedPhotos(null);
+                    }}
+                    aria-label="Clear selfie"
+                    className="absolute top-2 right-2 p-1.5 rounded-full bg-black/70 text-[#F5F1E8] hover:bg-black"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex flex-wrap justify-center gap-3">
+                  <button
+                    type="button"
+                    onClick={runSelfieMatch}
+                    disabled={searching || (event.requirePrivacyConsent && !consentAccepted)}
+                    className="px-6 py-3 rounded-xl bg-[#C9A96E] hover:bg-[#D8BC87] text-[#10131C] font-semibold text-sm flex items-center gap-2 disabled:opacity-50"
+                  >
+                    {searching ? (
+                      <>
+                        <RefreshCw className="w-4 h-4 animate-spin" />
+                        <span>Searching Album...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Search className="w-4 h-4" />
+                        <span>Find My Photos</span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelfiePreview(null);
+                      setSelfieFile(null);
+                    }}
+                    className="px-4 py-3 rounded-xl bg-[#10131C] border border-[#2B3142] text-xs text-[#F5F1E8]"
+                  >
+                    Retake
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <button
+                  type="button"
+                  onClick={startCamera}
+                  className="py-4 px-5 rounded-2xl bg-[#C9A96E] hover:bg-[#D8BC87] text-[#10131C] font-semibold text-sm flex items-center justify-center gap-2 transition-colors min-h-[52px]"
+                >
+                  <Camera className="w-5 h-5" />
+                  <span>Use Phone Camera</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="py-4 px-5 rounded-2xl bg-[#10131C] border border-[#2B3142] hover:border-[#C9A96E]/60 text-[#F5F1E8] font-medium text-sm flex items-center justify-center gap-2 transition-colors min-h-[52px]"
+                >
+                  <Upload className="w-5 h-5 text-[#C9A96E]" />
+                  <span>Upload Selfie</span>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*"
+                  onChange={handleFileUpload}
+                  className="hidden"
+                  aria-label="Upload selfie photo"
+                />
+              </div>
+            )}
+
+            {/* Explicit Biometric Consent Notice */}
+            {event.requirePrivacyConsent && (
+              <label className="flex items-start gap-3 p-3.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-xs text-[#9CA3AF] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={consentAccepted}
+                  onChange={(e) => setConsentAccepted(e.target.checked)}
+                  className="mt-0.5 accent-[#C9A96E]"
+                />
+                <span>
+                  I consent to temporary facial matching against this wedding event. My selfie is evaluated in memory and discarded immediately without being saved.
+                </span>
+              </label>
+            )}
+
+            {searchError && (
+              <div
+                role="alert"
+                className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300 flex items-center gap-2.5"
+              >
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{searchError}</span>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Results / Event Gallery */}
+        {(viewMode === 'GALLERY' || matchedPhotos !== null) && (
+          <section className="space-y-6">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2B3142] pb-4">
+              <div>
+                <h2 className="text-xl sm:text-2xl font-serif font-bold text-[#F5F1E8]">
+                  {viewMode === 'GALLERY' ? 'Event Gallery' : 'Your Matched Moments'}
+                </h2>
+                <p className="text-xs text-[#9CA3AF] mt-0.5">
+                  {activePhotos.length > 0
+                    ? `Showing ${visiblePhotos.length} of ${activePhotos.length} photo(s)`
+                    : searchMessage || 'No matching photographs found yet.'}
+                </p>
+              </div>
+
+              {allowDownloads && activePhotos.length > 0 && (
+                <button
+                  type="button"
+                  onClick={downloadAllZip}
+                  disabled={downloadingZip}
+                  className="self-start sm:self-auto px-4 py-2.5 rounded-xl bg-[#C9A96E] hover:bg-[#D8BC87] text-[#10131C] font-semibold text-xs flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Package className="w-4 h-4" />
+                  <span>{downloadingZip ? zipProgress : `Download ZIP (${Math.min(activePhotos.length, 60)})`}</span>
+                </button>
+              )}
+            </div>
+
+            {activePhotos.length === 0 ? (
+              <div className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-10 text-center space-y-3">
+                <CheckCircle2 className="w-8 h-8 text-[#9CA3AF] mx-auto" />
+                <p className="text-sm text-[#F5F1E8] font-medium">No matches yet</p>
+                <p className="text-xs text-[#9CA3AF] max-w-md mx-auto">
+                  {searchMessage ||
+                    'Try another selfie facing the camera in even lighting, or check back later as new wedding photos finish indexing.'}
+                </p>
+              </div>
+            ) : (
+              <>
+                <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3 sm:gap-4">
+                  {visiblePhotos.map((photo, idx) => (
+                    <div
+                      key={photo.id}
+                      className="group relative aspect-[3/4] rounded-2xl overflow-hidden bg-[#181C26] border border-[#2B3142] hover:border-[#C9A96E]/60 transition-all"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setLightboxIdx(idx)}
+                        className="w-full h-full block focus-visible:outline-none"
+                        aria-label={`View ${photo.filename}`}
+                      >
+                        <img
+                          src={photo.thumbnailUrl || photo.previewUrl}
+                          alt={photo.filename}
+                          loading="lazy"
+                          className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                        />
+                      </button>
+
+                      {allowDownloads && (
+                        <button
+                          type="button"
+                          onClick={() => downloadSinglePhoto(photo)}
+                          aria-label={`Download ${photo.filename}`}
+                          className="absolute bottom-2.5 right-2.5 p-2.5 rounded-xl bg-[#10131C]/85 border border-[#2B3142] text-[#F5F1E8] hover:text-[#C9A96E] backdrop-blur-sm transition-colors"
+                        >
+                          <Download className="w-4 h-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+
+                {visibleCount < activePhotos.length && (
+                  <div className="text-center pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setVisibleCount((c) => c + PAGE_SIZE)}
+                      className="px-6 py-3 rounded-xl bg-[#181C26] border border-[#2B3142] hover:border-[#C9A96E]/60 text-xs font-semibold text-[#F5F1E8]"
+                    >
+                      Load More Photos ({activePhotos.length - visibleCount} remaining)
+                    </button>
+                  </div>
+                )}
+              </>
+            )}
+          </section>
         )}
       </main>
 
-      {/* Lightbox High-Resolution Modal */}
-      {selectedPhoto && (
-        <div className="fixed inset-0 z-50 bg-black/95 backdrop-blur-xl flex items-center justify-center p-4">
+      {/* Lightbox Modal */}
+      {lightboxIdx !== null && activePhotos[lightboxIdx] && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Photo lightbox preview"
+          className="fixed inset-0 z-50 bg-black/95 flex items-center justify-center p-4"
+        >
           <button
-            onClick={() => setSelectedPhoto(null)}
-            className="absolute top-6 right-6 p-3 rounded-full bg-white/10 text-white hover:bg-white/20 transition-colors"
+            type="button"
+            onClick={() => setLightboxIdx(null)}
+            aria-label="Close photo preview"
+            className="absolute top-4 right-4 p-3 rounded-full bg-[#181C26] border border-[#2B3142] text-[#F5F1E8] hover:border-[#C9A96E]"
           >
-            <X className="w-6 h-6" />
+            <X className="w-5 h-5" />
           </button>
-          <div className="max-w-4xl max-h-[90vh] flex flex-col items-center space-y-4">
-            <div className="relative w-full h-[70vh] rounded-xl overflow-hidden">
-              <Image
-                src={selectedPhoto.previewUrl || selectedPhoto.originalUrl}
-                alt={selectedPhoto.filename}
-                fill
-                className="object-contain"
-              />
-            </div>
-            <div className="flex items-center justify-between w-full px-4">
-              <div>
-                <p className="font-serif text-lg font-bold text-white">{selectedPhoto.filename}</p>
-                <p className="text-[11px] text-[#888888]">
-                  Captured on Nikon D750 • {event.title}
-                </p>
-              </div>
+
+          {activePhotos.length > 1 && (
+            <>
               <button
-                onClick={() => downloadSinglePhoto(selectedPhoto)}
-                className="px-6 py-2.5 rounded-full bg-brand-500 text-white font-semibold text-xs uppercase tracking-widest hover:bg-brand-400 transition-all flex items-center space-x-2"
+                type="button"
+                onClick={() => setLightboxIdx((lightboxIdx - 1 + activePhotos.length) % activePhotos.length)}
+                aria-label="Previous photo"
+                className="absolute left-3 sm:left-6 p-3 rounded-full bg-[#181C26]/90 border border-[#2B3142] text-[#F5F1E8] hover:border-[#C9A96E]"
               >
-                <Download className="w-3.5 h-3.5" />
-                <span>Download Photo</span>
+                <ChevronLeft className="w-5 h-5" />
               </button>
+              <button
+                type="button"
+                onClick={() => setLightboxIdx((lightboxIdx + 1) % activePhotos.length)}
+                aria-label="Next photo"
+                className="absolute right-3 sm:right-6 p-3 rounded-full bg-[#181C26]/90 border border-[#2B3142] text-[#F5F1E8] hover:border-[#C9A96E]"
+              >
+                <ChevronRight className="w-5 h-5" />
+              </button>
+            </>
+          )}
+
+          <div className="max-w-4xl w-full flex flex-col items-center space-y-4">
+            <img
+              src={activePhotos[lightboxIdx].previewUrl}
+              alt={activePhotos[lightboxIdx].filename}
+              className="max-h-[78vh] w-auto object-contain rounded-xl"
+            />
+            <div className="flex items-center justify-between gap-4 text-xs text-[#9CA3AF]">
+              <span>
+                {lightboxIdx + 1} / {activePhotos.length}
+              </span>
+              {allowDownloads && (
+                <button
+                  type="button"
+                  onClick={() => downloadSinglePhoto(activePhotos[lightboxIdx])}
+                  className="px-4 py-2 rounded-xl bg-[#C9A96E] hover:bg-[#D8BC87] text-[#10131C] font-semibold flex items-center gap-2"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>{allowOriginals ? 'Download Original' : 'Download Photo'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* Footer */}
-      <footer className="border-t border-[#1C1C1C] py-8 text-center text-xs text-[#555555]">
-        <p>SS Photography Smart Wedding Delivery System • Nikon D750 Ingest</p>
+      <footer className="border-t border-[#2B3142] py-6 px-6 text-center text-xs text-[#9CA3AF]">
+        <p>
+          Gallery hosted by <span className="text-[#F5F1E8]">{event.studioName}</span> &bull; Powered by{' '}
+          <span className="text-[#C9A96E]">VowLens</span> — Every moment. Every guest. Found.
+        </p>
       </footer>
     </div>
   );

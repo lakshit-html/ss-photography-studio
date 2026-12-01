@@ -1,11 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
-import path from 'path';
-import os from 'os';
 import prisma from '@/lib/prisma';
+import { getGuestSessionFromRequest, requireAdminFromRequest } from '@/lib/auth';
 import { GoogleDriveAdapter } from '@/lib/gdrive';
+import { StorageService } from '@/lib/storage';
+import { isValidDriveFileId, resolveContainedPath, sanitizeFilenameSegment } from '@/lib/paths';
 
 export const dynamic = 'force-dynamic';
+
+const ALLOWED_PUBLIC_CATEGORIES = new Set(['previews', 'thumbnails', 'branding']);
 
 export async function GET(
   req: NextRequest,
@@ -13,75 +16,101 @@ export async function GET(
 ) {
   try {
     const slugParts = params.slug || [];
-    if (slugParts.length === 0) {
-      return NextResponse.json({ error: 'File not specified' }, { status: 400 });
+    if (slugParts.length < 2) {
+      return NextResponse.json({ error: 'Invalid asset path' }, { status: 400 });
     }
 
-    const filename = slugParts[slugParts.length - 1];
-    const relPath = slugParts.join('/');
+    const cleanParts = slugParts.map((part) => decodeURIComponent(part));
+    const category = cleanParts[1];
+    if (!ALLOWED_PUBLIC_CATEGORIES.has(category)) {
+      return NextResponse.json({ error: 'Forbidden storage category' }, { status: 403 });
+    }
 
-    // 1. Check local public/uploads directory
-    const publicPath = path.resolve(process.cwd(), 'public/uploads', relPath);
+    const eventOrStudioId = sanitizeFilenameSegment(cleanParts[0]);
+    const filename = sanitizeFilenameSegment(cleanParts[cleanParts.length - 1]);
+
+    // Branding assets (studio logo) may be shown on guest pages
+    if (category === 'branding') {
+      const targetPath = resolveContainedPath(StorageService.getPublicBaseDir(), ...cleanParts);
+      if (fs.existsSync(targetPath)) {
+        const buffer = await fs.promises.readFile(targetPath);
+        return new NextResponse(new Uint8Array(buffer), {
+          status: 200,
+          headers: {
+            'Content-Type': filename.endsWith('.png') ? 'image/png' : 'image/jpeg',
+            'Cache-Control': 'public, max-age=86400',
+          },
+        });
+      }
+      return NextResponse.json({ error: 'Branding asset not found' }, { status: 404 });
+    }
+
+    // Verify Photo record and authorization for event previews/thumbnails
+    const photo = await prisma.photo.findFirst({
+      where: {
+        eventId: eventOrStudioId,
+        OR: [
+          { previewUrl: { contains: filename } },
+          { thumbnailUrl: { contains: filename } },
+          { filename },
+        ],
+      },
+      include: { event: { include: { guestAccess: true } } },
+    });
+
+    const admin = await requireAdminFromRequest(req);
+    const studioId = photo?.studioId || photo?.event?.studioId || 'studio_default';
+    const isOwnerAdmin = !!(admin && admin.studioId === studioId);
+
+    if (!isOwnerAdmin) {
+      if (!photo || !photo.event) {
+        return NextResponse.json({ error: 'Image not found' }, { status: 404 });
+      }
+      const ev = photo.event;
+      const ga = ev.guestAccess;
+      const accessPaused = ev.guestAccessPaused || ga?.accessPaused;
+      const exp = ga?.expiresAt || ev.expiresAt;
+      if (!ev.isPublic || ev.status === 'ARCHIVED' || accessPaused || (exp && exp.getTime() < Date.now())) {
+        return NextResponse.json({ error: 'Gallery access unavailable' }, { status: 403 });
+      }
+      const guestSession = await getGuestSessionFromRequest(req);
+      const allowBrowse = !!ga?.allowEventWideBrowse;
+      const hasMatchedPhoto = !!(
+        guestSession &&
+        guestSession.eventId === ev.id &&
+        guestSession.studioId === studioId &&
+        guestSession.photoIds.includes(photo.id)
+      );
+      if (!hasMatchedPhoto && !allowBrowse) {
+        return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+      }
+    }
+
+    const publicPath = resolveContainedPath(StorageService.getPublicBaseDir(), ...cleanParts);
     if (fs.existsSync(publicPath)) {
       const buffer = await fs.promises.readFile(publicPath);
       return new NextResponse(new Uint8Array(buffer), {
         status: 200,
         headers: {
           'Content-Type': 'image/jpeg',
-          'Cache-Control': 'public, max-age=31536000, immutable',
+          'Cache-Control': 'private, max-age=86400',
         },
       });
     }
 
-    // 2. Check /tmp scratch directory (Vercel serverless environment)
-    const tmpPath = path.join(os.tmpdir(), 'ss-photography', 'public_uploads', relPath);
-    if (fs.existsSync(tmpPath)) {
-      const buffer = await fs.promises.readFile(tmpPath);
-      return new NextResponse(new Uint8Array(buffer), {
-        status: 200,
-        headers: {
-          'Content-Type': 'image/jpeg',
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        },
-      });
-    }
-
-    // 3. Fallback: Search Photo in database to find Google Drive fileId or original
-    const photo = await prisma.photo.findFirst({
-      where: {
-        OR: [
-          { filename },
-          { previewUrl: { contains: filename } },
-          { thumbnailUrl: { contains: filename } },
-        ],
-      },
-      select: {
-        id: true,
-        originalUrl: true,
-        previewUrl: true,
-      },
-    });
-
-    if (photo) {
-      // Check if URL has Google Drive fileId: /api/photos/gdrive/{fileId}
-      const match = (photo.previewUrl || photo.originalUrl || '').match(/\/api\/photos\/gdrive\/([a-zA-Z0-9_-]+)/);
-      if (match && match[1]) {
-        const fileId = match[1];
-        if (GoogleDriveAdapter.isConfigured()) {
-          try {
-            const driveBuffer = await GoogleDriveAdapter.downloadFile(fileId);
-            return new NextResponse(new Uint8Array(driveBuffer), {
-              status: 200,
-              headers: {
-                'Content-Type': 'image/jpeg',
-                'Cache-Control': 'public, max-age=31536000, stale-while-revalidate=86400',
-              },
-            });
-          } catch {
-            return NextResponse.redirect(`https://lh3.googleusercontent.com/d/${fileId}=s1600`, 307);
-          }
-        }
-        return NextResponse.redirect(`https://lh3.googleusercontent.com/d/${fileId}=s1600`, 307);
+    // Fallback to preview/thumbnail Drive file ONLY (never originalUrl!)
+    const fallbackDriveId =
+      category === 'thumbnails' ? photo?.driveThumbnailFileId : photo?.drivePreviewFileId;
+    if (fallbackDriveId && isValidDriveFileId(fallbackDriveId)) {
+      if (await GoogleDriveAdapter.isConfiguredForStudio(studioId)) {
+        const driveBuf = await GoogleDriveAdapter.downloadFile(fallbackDriveId, studioId);
+        return new NextResponse(new Uint8Array(driveBuf), {
+          status: 200,
+          headers: {
+            'Content-Type': 'image/jpeg',
+            'Cache-Control': 'private, max-age=86400',
+          },
+        });
       }
     }
 

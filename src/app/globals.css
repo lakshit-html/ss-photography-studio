@@ -4,30 +4,61 @@
 
 @layer base {
   :root {
-    --font-playfair: 'Playfair Display', Georgia, serif;
-    --font-inter: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-playfair: 'Playfair Display', Georgia, 'Times New Roman', serif;
+    --font-inter: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    --vowlens-bg: #10131C;
+    --vowlens-surface: #181C26;
+    --vowlens-gold: #C9A96E;
+    --vowlens-ivory: #F5F1E8;
+    --vowlens-rose: #B98591;
+    --vowlens-muted: #9CA3AF;
+  }
+
+  html {
+    background-color: #10131C;
+    color: #F5F1E8;
+    color-scheme: dark;
   }
 
   body {
     overflow-x: hidden;
+    background-color: #10131C;
+    color: #F5F1E8;
+  }
+
+  a:focus-visible,
+  button:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #C9A96E;
+    outline-offset: 2px;
   }
 }
 
-/* Custom sleek scrollbar */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
 ::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
+  width: 7px;
+  height: 7px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #141414;
+  background: #10131C;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #333333;
-  border-radius: 3px;
+  background: #2B3142;
+  border-radius: 4px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #B88E56;
+  background: #C9A96E;
 }

@@ -2,11 +2,12 @@ import type { Metadata } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
-  title: 'SS Photography — Luxury Wedding Photography & AI Photo Delivery',
+  title: 'VowLens — Every moment. Every guest. Found.',
   description:
-    'Award-winning cinematic luxury wedding photography by SS Photography. High-speed Nikon D750 tethered capture and smart AI face recognition photo discovery for wedding guests.',
+    'Professional wedding photography management, studio-owned Google Drive archive, and private AI facial-search guest gallery software.',
   icons: {
     icon: '/favicon.ico',
+    apple: '/brand/vowlens-icon-256.png',
   },
 };
 
@@ -16,16 +17,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
-      <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;0,700;1,400&family=Plus+Jakarta+Sans:wght@300;400;500;600;700&display=swap"
-          rel="stylesheet"
-        />
-      </head>
-      <body className="font-sans antialiased min-h-screen flex flex-col bg-[#FAF8F5] text-[#1A1918]">
+    <html lang="en" className="dark">
+      <body className="font-sans antialiased min-h-screen flex flex-col bg-[#10131C] text-[#F5F1E8] selection:bg-[#C9A96E]/30 selection:text-[#F5F1E8]">
         {children}
       </body>
     </html>

@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>VowLens Studio</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #10131C;
+      color: #F5F1E8;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid rgba(201, 169, 110, 0.3);
+      border-radius: 16px;
+      overflow: hidden;
+      user-select: none;
+    }
+    .logo {
+      width: 64px;
+      height: 64px;
+      margin-bottom: 16px;
+    }
+    h1 {
+      font-family: Georgia, 'Times New Roman', serif;
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      color: #F5F1E8;
+    }
+    p {
+      margin-top: 6px;
+      font-size: 12px;
+      color: #C9A96E;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+    }
+    .loader {
+      margin-top: 26px;
+      width: 180px;
+      height: 3px;
+      background: #181C26;
+      border-radius: 99px;
+      overflow: hidden;
+    }
+    .bar {
+      width: 45%;
+      height: 100%;
+      background: linear-gradient(90deg, #C9A96E, #F5F1E8);
+      border-radius: 99px;
+      animation: slide 1.2s ease-in-out infinite;
+    }
+    .status {
+      margin-top: 12px;
+      font-size: 11px;
+      color: #9CA3AF;
+    }
+    @keyframes slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(260%); }
+    }
+  </style>
+</head>
+<body>
+  <svg class="logo" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+    <rect width="128" height="128" rx="28" fill="#181C26" />
+    <rect x="3" y="3" width="122" height="122" rx="25" stroke="#C9A96E" stroke-opacity="0.4" stroke-width="2" />
+    <circle cx="56" cy="64" r="24" stroke="#F5F1E8" stroke-width="5" />
+    <circle cx="76" cy="64" r="24" stroke="#C9A96E" stroke-width="5" />
+    <circle cx="66" cy="64" r="7" fill="#C9A96E" />
+  </svg>
+  <h1>VowLens Studio</h1>
+  <p>Every moment. Every guest. Found.</p>
+  <div class="loader"><div class="bar"></div></div>
+  <div class="status">Starting local studio engine...</div>
+</body>
+</html>

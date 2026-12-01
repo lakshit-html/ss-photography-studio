@@ -1,44 +1,49 @@
 # Dependencies
-/node_modules
-/.pnp
+node_modules/
+.pnp
 .pnp.js
 
-# Testing & Artifacts
-/coverage
-*.log
-*.zip
+# Next.js build outputs
+.next/
+out/
 
-# Next.js Build Outputs
-/.next/
-/out/
-/.firebase/
-
-# Production & Environment Variables
-.env
-.env*.local
-.env.production
-.env.development
-
-# SQLite Database & Storage
+# Local SQLite database & sensitive files
+prisma/dev.db
+prisma/dev.db-journal
 *.db
 *.db-journal
-*.db-shm
-*.db-wal
-/storage/events/*
-!/storage/events/.gitkeep
-/public/uploads/*
-!/public/uploads/.gitkeep
-/tether_inbox/*
-!/tether_inbox/.gitkeep
+.env
+.env.local
+.env.production.local
 
-# Executables & Binaries
-/bin/cloudflared.exe
-*.exe
+# Studio runtime data, backups, and desktop dist
+.vowlens/
+backups/
+dist/
+dist-electron/
+
+# Event storage & user uploads
+storage/
+public/uploads/
+tether_inbox/
+uploader/*.json
+
+# Logs and archives
+*.log
+npm-debug.log*
+*.zip
+tsconfig.tsbuildinfo
+
+# Local SQLite WAL/SHM & extra env files
+*.db-wal
+*.db-shm
+.env.*.local
+
+# Local runtime tools, caches, electron intermediates & generated status
+bin/
+.firebase/
+.agents/
+build/electron-app/
+VowLens-Share-Bundle/
 LIVE_URL.txt
 uploader/uploader.pid
-uploader/uploaded-hashes.json
-uploader/master-queue.json
-
-# OS Files
-.DS_Store
-Thumbs.db

@@ -1,325 +1,668 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   HardDrive,
-  Globe,
-  Wifi,
-  ShieldCheck,
+  Cloud,
   RefreshCw,
-  Copy,
-  Check,
   CheckCircle2,
-  AlertTriangle,
-  FolderLock,
-  ArrowUpRight,
-  Radio,
-  Server,
-  Zap,
+  AlertCircle,
+  Wifi,
+  Globe,
+  Shield,
+  Link2,
+  Unplug,
+  FolderCog,
+  Save,
+  Info,
 } from 'lucide-react';
 
-export default function AdminStoragePage() {
-  const [metrics, setMetrics] = useState<any>(null);
-  const [hostConfig, setHostConfig] = useState<any>(null);
-  const [inputUrl, setInputUrl] = useState('');
-  const [loading, setLoading] = useState(true);
-  const [updatingUrl, setUpdatingUrl] = useState(false);
-  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+interface DriveInfo {
+  connection: {
+    accountEmail?: string | null;
+    accountName?: string | null;
+    rootFolderId?: string | null;
+    clientId?: string | null;
+    scope?: string;
+    status: string;
+    storageQuotaTotalBytes?: number | null;
+    storageQuotaUsedBytes?: number | null;
+    hasClientSecretConfigured?: boolean;
+  };
+  storageConfig?: {
+    provider?: string;
+    localOriginalsDir?: string | null;
+    uploadOriginalsDrive?: boolean;
+    uploadPreviewsDrive?: boolean;
+  };
+  health: {
+    connected: boolean;
+    accountEmail?: string;
+    quotaUsedBytes?: number;
+    quotaTotalBytes?: number;
+    error?: string;
+  };
+  canConnect: boolean;
+  hasAppOAuthDefaults: boolean;
+}
 
-  const fetchData = async () => {
+interface StorageMetrics {
+  provider: string;
+  storageBaseDir: string;
+  publicUploadDir: string;
+  originalsBytes: number;
+  previewsBytes: number;
+  thumbnailsBytes: number;
+  totalBytes: number;
+  totalOriginalsCount: number;
+  totalPreviewsCount: number;
+  totalThumbnailsCount: number;
+}
+
+interface HostConfig {
+  mode: string;
+  activeUrl: string;
+  detectedLanIp?: string;
+}
+
+function formatBytes(bytes?: number | null) {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(2)} ${units[idx]}`;
+}
+
+export default function StorageAndDrivePage() {
+  const [drive, setDrive] = useState<DriveInfo | null>(null);
+  const [metrics, setMetrics] = useState<StorageMetrics | null>(null);
+  const [hostConfig, setHostConfig] = useState<HostConfig | null>(null);
+  const [customHostInput, setCustomHostInput] = useState('');
+  const [hostMode, setHostMode] = useState('LOCAL_WIFI');
+
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [showCustomOAuth, setShowCustomOAuth] = useState(false);
+  const [awaitingBrowserOAuth, setAwaitingBrowserOAuth] = useState(false);
+  const [rootFolderId, setRootFolderId] = useState('');
+  const [syncFolderDir, setSyncFolderDir] = useState('');
+  const [isDesktop, setIsDesktop] = useState(false);
+
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  const loadAll = useCallback(async () => {
+    setLoading(true);
     try {
-      setLoading(true);
-      const [storageRes, tunnelRes] = await Promise.all([
+      const [dRes, mRes, tRes] = await Promise.all([
+        fetch('/api/drive'),
         fetch('/api/storage/metrics'),
         fetch('/api/tunnel'),
       ]);
 
-      if (storageRes.ok) {
-        const data = await storageRes.json();
-        setMetrics(data);
+      if (dRes.ok) {
+        const d = await dRes.json();
+        setDrive(d);
+        setRootFolderId(d.connection?.rootFolderId || '');
+        setSyncFolderDir(d.storageConfig?.localOriginalsDir || '');
+        if (d.connection?.clientId) setClientId(d.connection.clientId);
       }
-
-      if (tunnelRes.ok) {
-        const tData = await tunnelRes.json();
-        setHostConfig(tData);
-        setInputUrl(tData.activeUrl || '');
+      if (mRes.ok) {
+        setMetrics(await mRes.json());
       }
-    } catch (err: any) {
-      console.error('Failed to load storage/tunnel data:', err);
+      if (tRes.ok) {
+        const t = await tRes.json();
+        setHostConfig(t);
+        setCustomHostInput(t.activeUrl || '');
+        setHostMode(t.mode || 'LOCAL_WIFI');
+      }
+    } catch (err) {
+      console.error('Storage page load error:', err);
     } finally {
       setLoading(false);
     }
-  };
-
-  useEffect(() => {
-    fetchData();
   }, []);
 
-  const handleUpdateHostUrl = async (urlToSave?: string, mode: string = 'CUSTOM') => {
-    const finalUrl = urlToSave || inputUrl;
-    if (!finalUrl) return;
+  useEffect(() => {
+    setIsDesktop(!!window.vowlensDesktop?.isElectron);
+    loadAll();
+  }, [loadAll]);
 
+  useEffect(() => {
+    if (!awaitingBrowserOAuth) return;
+    const interval = setInterval(async () => {
+      try {
+        const res = await fetch('/api/drive');
+        if (res.ok) {
+          const d = await res.json();
+          if (d?.health?.connected || d?.connection?.status === 'CONNECTED') {
+            setAwaitingBrowserOAuth(false);
+            setBusy(null);
+            setNotice({
+              type: 'success',
+              text: `Google Drive connected as ${d.health?.accountEmail || d.connection?.accountEmail || 'your studio account'}.`,
+            });
+            await loadAll();
+          }
+        }
+      } catch {
+        // continue polling
+      }
+    }, 2000);
+    return () => clearInterval(interval);
+  }, [awaitingBrowserOAuth, loadAll]);
+
+  const startGoogleSignIn = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setBusy('connect');
+    setNotice(null);
     try {
-      setUpdatingUrl(true);
-      const res = await fetch('/api/tunnel', {
+      const res = await fetch('/api/drive', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ activeUrl: finalUrl, mode }),
+        body: JSON.stringify({
+          action: 'START_OAUTH',
+          ...(showCustomOAuth && clientId.trim() ? { clientId: clientId.trim() } : {}),
+          ...(showCustomOAuth && clientSecret.trim() ? { clientSecret: clientSecret.trim() } : {}),
+          returnTo: '/admin/storage',
+        }),
       });
-
       const data = await res.json();
-      if (res.ok) {
-        setHostConfig(data.config);
-        setInputUrl(data.config.activeUrl);
-        setStatusMessage(data.message || 'Host URL successfully updated!');
-        setTimeout(() => setStatusMessage(null), 5000);
+      if (!res.ok) throw new Error(data.error || 'Could not initiate Google OAuth.');
+
+      if (window.vowlensDesktop?.isElectron) {
+        await window.vowlensDesktop.openExternalSafe(data.authUrl);
+        setAwaitingBrowserOAuth(true);
+        setNotice({
+          type: 'success',
+          text: 'Google Sign-In opened in your web browser. Approve Drive access there and VowLens will connect automatically.',
+        });
       } else {
-        alert(data.error || 'Failed to update host URL');
+        window.location.assign(data.authUrl);
       }
     } catch (err: any) {
-      alert('Error updating host: ' + err.message);
-    } finally {
-      setUpdatingUrl(false);
+      setNotice({ type: 'error', text: err.message });
+      setBusy(null);
     }
   };
 
-  const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedCmd(id);
-    setTimeout(() => setCopiedCmd(null), 2500);
+  const saveSyncFolder = async (folderValue: string) => {
+    setBusy('sync-folder');
+    setNotice(null);
+    try {
+      const res = await fetch('/api/drive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'SET_SYNC_FOLDER', syncFolderDir: folderValue }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not save sync folder.');
+      setSyncFolderDir(data.syncFolderDir || '');
+      setNotice({
+        type: 'success',
+        text: data.syncFolderDir
+          ? `Photos will automatically mirror to ${data.syncFolderDir}`
+          : 'Auto-mirror folder cleared.',
+      });
+      await loadAll();
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err.message });
+    } finally {
+      setBusy(null);
+    }
   };
 
-  const formatMB = (bytes: number) => {
-    if (!bytes) return '0.00 MB';
-    return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+  const handleDriveAction = async (action: 'TEST_CONNECTION' | 'DISCONNECT' | 'CONFIGURE_FOLDER') => {
+    setBusy(action);
+    setNotice(null);
+    try {
+      const res = await fetch('/api/drive', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, rootFolderId }),
+      });
+      const data = await res.json();
+      if (!res.ok && action !== 'TEST_CONNECTION') {
+        throw new Error(data.error || 'Drive action failed.');
+      }
+
+      if (action === 'TEST_CONNECTION') {
+        setNotice({
+          type: data.health?.connected ? 'success' : 'error',
+          text: data.health?.connected
+            ? `Google Drive connection verified (${data.health.accountEmail || 'connected'}).`
+            : data.health?.error || 'Google Drive is not connected yet.',
+        });
+      } else if (action === 'DISCONNECT') {
+        setNotice({ type: 'success', text: 'Google Drive disconnected for this studio. Stored photos remain untouched.' });
+      } else {
+        setNotice({ type: 'success', text: 'Google Drive root folder ID saved.' });
+      }
+      await loadAll();
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err.message || 'Drive operation failed.' });
+    } finally {
+      setBusy(null);
+    }
   };
+
+  const handleSaveHost = async (url: string, mode: string) => {
+    setBusy('host');
+    setNotice(null);
+    try {
+      const res = await fetch('/api/tunnel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ activeUrl: url.trim(), mode }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not update QR host URL.');
+      setNotice({ type: 'success', text: data.message || 'QR host URL updated.' });
+      await loadAll();
+    } catch (err: any) {
+      setNotice({ type: 'error', text: err.message });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const quotaUsed = drive?.connection?.storageQuotaUsedBytes ?? drive?.health?.quotaUsedBytes ?? 0;
+  const quotaTotal = drive?.connection?.storageQuotaTotalBytes ?? drive?.health?.quotaTotalBytes ?? 0;
+  const quotaPct = quotaTotal > 0 ? Math.min(100, Math.round((quotaUsed / quotaTotal) * 100)) : 0;
+  const isConnected = drive?.health?.connected || drive?.connection?.status === 'CONNECTED';
 
   return (
-    <div className="p-8 space-y-8 max-w-7xl mx-auto">
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div className="space-y-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center space-x-2 text-amber-400 text-xs tracking-wider uppercase font-semibold">
-            <Server className="w-4 h-4" />
-            <span>Zero-Cost Server & Storage Infrastructure</span>
-          </div>
-          <h1 className="text-3xl font-serif font-bold text-white mt-1">
-            Storage & Guest Access
+          <h1 className="text-2xl sm:text-3xl font-serif font-bold text-[#F5F1E8]">
+            Storage &amp; Google Drive Sync
           </h1>
-          <p className="text-[#888888] text-sm mt-1">
-            100% Free permanent local SSD storage with zero-credit-card guest tunneling
+          <p className="text-sm text-[#9CA3AF] mt-1">
+            Studio-owned Google Drive vault (`drive.file` scope), local Windows disk cache, and guest QR host routing.
           </p>
         </div>
 
         <button
-          onClick={fetchData}
+          onClick={loadAll}
           disabled={loading}
-          className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-[#1A1A1A] hover:bg-[#252525] border border-[#333333] text-xs font-semibold text-white transition-all self-start"
+          className="self-start sm:self-auto px-4 py-2.5 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs font-medium text-[#F5F1E8] hover:border-[#C9A96E]/60 flex items-center gap-2"
         >
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh Metrics</span>
+          <RefreshCw className={`w-4 h-4 text-[#C9A96E] ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh Storage</span>
         </button>
       </div>
 
-      {statusMessage && (
-        <div className="p-4 rounded-xl bg-green-500/10 border border-green-500/30 text-green-400 text-xs flex items-center space-x-2.5">
-          <CheckCircle2 className="w-4 h-4 shrink-0" />
-          <span>{statusMessage}</span>
+      {notice && (
+        <div
+          role="status"
+          className={`p-4 rounded-xl border flex items-center gap-3 text-sm ${
+            notice.type === 'success'
+              ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+              : 'bg-red-500/10 border-red-500/30 text-red-300'
+          }`}
+        >
+          {notice.type === 'success' ? (
+            <CheckCircle2 className="w-5 h-5 shrink-0" />
+          ) : (
+            <AlertCircle className="w-5 h-5 shrink-0" />
+          )}
+          <span>{notice.text}</span>
         </div>
       )}
 
-      {/* Top Overview Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <div className="p-5 rounded-2xl bg-[#141414] border border-[#262626]">
-          <div className="flex items-center justify-between text-[#888888] text-xs">
-            <span>Storage Engine</span>
-            <HardDrive className="w-4 h-4 text-amber-400" />
+      {/* Studio-Owned Google Drive Card */}
+      <div className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-6 space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2B3142] pb-5">
+          <div className="flex items-center gap-3.5">
+            <div className="w-11 h-11 rounded-xl bg-[#C9A96E]/10 border border-[#C9A96E]/30 flex items-center justify-center text-[#C9A96E]">
+              <Cloud className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-lg font-serif font-semibold text-[#F5F1E8]">
+                Studio Google Drive Connection
+              </h2>
+              <p className="text-xs text-[#9CA3AF]">
+                {isConnected
+                  ? `Connected as ${drive?.connection?.accountEmail || drive?.health?.accountEmail || 'Studio Account'}`
+                  : 'Disconnected — operating with local Windows storage until linked'}
+              </p>
+            </div>
           </div>
-          <p className="text-xl font-bold text-white mt-2">Local Computer SSD</p>
-          <p className="text-[11px] text-green-400 font-mono mt-1">
-            ✔ $0.00 / mo • Zero Limits
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold ${
+                isConnected
+                  ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-500/10 border border-amber-500/30 text-amber-300'
+              }`}
+            >
+              {isConnected ? 'Connected' : 'Not Connected'}
+            </span>
+            <button
+              type="button"
+              onClick={() => handleDriveAction('TEST_CONNECTION')}
+              disabled={busy !== null}
+              className="px-3.5 py-2 rounded-xl bg-[#10131C] border border-[#2B3142] hover:border-[#C9A96E]/60 text-xs font-medium text-[#F5F1E8]"
+            >
+              {busy === 'TEST_CONNECTION' ? 'Testing...' : 'Test Connection'}
+            </button>
+            {isConnected && (
+              <button
+                type="button"
+                onClick={() => handleDriveAction('DISCONNECT')}
+                disabled={busy !== null}
+                className="px-3.5 py-2 rounded-xl bg-red-500/10 border border-red-500/30 hover:bg-red-500/20 text-xs font-medium text-red-300 flex items-center gap-1.5"
+              >
+                <Unplug className="w-3.5 h-3.5" />
+                <span>Disconnect</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Drive Quota Bar */}
+        {quotaTotal > 0 && (
+          <div className="bg-[#10131C] border border-[#2B3142] rounded-xl p-4 space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="text-[#9CA3AF]">Studio Google Drive Quota</span>
+              <span className="text-[#F5F1E8] font-medium tabular-nums">
+                {formatBytes(quotaUsed)} / {formatBytes(quotaTotal)} ({quotaPct}%)
+              </span>
+            </div>
+            <div className="w-full h-2.5 rounded-full bg-[#181C26] overflow-hidden border border-[#2B3142]">
+              <div
+                className="h-full bg-[#C9A96E] transition-all duration-500"
+                style={{ width: `${quotaPct}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Option A: Simplest Zero-Token Sync Folder */}
+          <div className="p-5 rounded-2xl bg-[#10131C] border border-[#C9A96E]/30 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-serif font-semibold text-[#F5F1E8]">
+                Simple Sync Folder (Recommended — Zero Setup)
+              </h3>
+              <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 text-[10px] font-semibold">
+                Easiest
+              </span>
+            </div>
+            <p className="text-xs text-[#9CA3AF] leading-relaxed">
+              Use <strong className="text-[#F5F1E8]">Google Drive for Desktop</strong>, OneDrive, or an external backup drive like a regular folder. Just pick a folder (e.g. <code className="text-[#F5F1E8]">G:\My Drive\VowLens</code>) and every wedding photo copies there automatically—zero passwords or tokens needed.
+            </p>
+            <div className="flex gap-2">
+              <label htmlFor="sync-folder-dir" className="sr-only">
+                Google Drive or Backup Folder Path
+              </label>
+              <input
+                id="sync-folder-dir"
+                type="text"
+                value={syncFolderDir}
+                onChange={(e) => setSyncFolderDir(e.target.value)}
+                placeholder="e.g. G:\My Drive\VowLens or D:\WeddingBackups"
+                className="flex-1 px-3.5 py-2.5 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs text-[#F5F1E8] font-mono"
+              />
+              {isDesktop && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const p = await window.vowlensDesktop?.selectFolder('Choose Google Drive or Backup Folder');
+                    if (p) setSyncFolderDir(p);
+                  }}
+                  className="px-3.5 py-2.5 rounded-xl bg-[#181C26] border border-[#2B3142] hover:border-[#C9A96E]/60 text-xs text-[#F5F1E8]"
+                >
+                  Browse...
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => saveSyncFolder(syncFolderDir)}
+                disabled={busy !== null}
+                className="px-4 py-2.5 rounded-xl bg-[#C9A96E] hover:bg-[#D8BC87] !text-[#10131C] font-semibold text-xs flex items-center gap-2 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{busy === 'sync-folder' ? 'Saving...' : 'Save Auto-Sync Folder'}</span>
+              </button>
+              {syncFolderDir && (
+                <button
+                  type="button"
+                  onClick={() => saveSyncFolder('')}
+                  disabled={busy !== null}
+                  className="px-3.5 py-2.5 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs text-[#9CA3AF] hover:text-[#F5F1E8]"
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* Option B: Direct Google Account OAuth */}
+          <form onSubmit={startGoogleSignIn} className="p-5 rounded-2xl bg-[#10131C] border border-[#2B3142] space-y-4">
+            <h3 className="text-sm font-serif font-semibold text-[#F5F1E8] flex items-center gap-2">
+              <Link2 className="w-4 h-4 text-[#C9A96E]" />
+              <span>{isConnected ? 'Switch Connected Google Account' : 'Direct Google Account Sign-In'}</span>
+            </h3>
+            <p className="text-xs text-[#9CA3AF] leading-relaxed">
+              {drive?.canConnect
+                ? 'Click below to open Google in your browser and allow VowLens to organize your wedding albums directly inside your Drive.'
+                : 'If your agency uses direct Google Cloud API sign-in instead of Google Drive for Desktop, expand Advanced Setup below.'}
+            </p>
+
+            <div className="flex flex-wrap items-center gap-3">
+              {drive?.canConnect || showCustomOAuth ? (
+                <button
+                  type="submit"
+                  disabled={busy !== null}
+                  className="px-5 py-2.5 rounded-xl bg-[#C9A96E] hover:bg-[#D8BC87] !text-[#10131C] font-semibold text-xs flex items-center gap-2 disabled:opacity-50"
+                >
+                  <Cloud className="w-4 h-4" />
+                  <span>
+                    {awaitingBrowserOAuth
+                      ? 'Waiting for Google Sign-In in Browser...'
+                      : busy === 'connect'
+                      ? 'Opening Google Sign-In...'
+                      : isConnected
+                      ? 'Reconnect Google Account'
+                      : 'Sign in with Google'}
+                  </span>
+                </button>
+              ) : null}
+
+              <button
+                type="button"
+                onClick={() => setShowCustomOAuth((v) => !v)}
+                className="px-3 py-2 rounded-xl bg-[#181C26] border border-[#2B3142] text-[11px] text-[#9CA3AF] hover:text-[#F5F1E8]"
+              >
+                {showCustomOAuth ? 'Hide Agency OAuth Setup' : 'Agency / Developer Google App Setup'}
+              </button>
+            </div>
+
+            {showCustomOAuth && (
+              <div className="space-y-3 p-4 rounded-xl bg-[#181C26] border border-[#2B3142]">
+                <div>
+                  <label htmlFor="gdrive-client-id" className="block text-xs text-[#9CA3AF] mb-1">
+                    Google OAuth Client ID
+                  </label>
+                  <input
+                    id="gdrive-client-id"
+                    type="text"
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                    placeholder="xxxxxx.apps.googleusercontent.com"
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#10131C] border border-[#2B3142] text-xs text-[#F5F1E8] font-mono"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="gdrive-client-secret" className="block text-xs text-[#9CA3AF] mb-1">
+                    Client Secret (leave empty for Desktop app)
+                  </label>
+                  <input
+                    id="gdrive-client-secret"
+                    type="password"
+                    value={clientSecret}
+                    onChange={(e) => setClientSecret(e.target.value)}
+                    placeholder="Optional for Desktop PKCE clients"
+                    className="w-full px-3.5 py-2 rounded-lg bg-[#10131C] border border-[#2B3142] text-xs text-[#F5F1E8] font-mono"
+                  />
+                </div>
+              </div>
+            )}
+
+            {isConnected && (
+              <div className="pt-2 border-t border-[#2B3142] space-y-2">
+                <label htmlFor="gdrive-root-folder" className="block text-xs text-[#9CA3AF]">
+                  Optional Google Drive Folder ID
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    id="gdrive-root-folder"
+                    type="text"
+                    value={rootFolderId}
+                    onChange={(e) => setRootFolderId(e.target.value)}
+                    placeholder="Leave blank to auto-create /VowLens/<Studio>"
+                    className="flex-1 px-3 py-2 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs text-[#F5F1E8] font-mono"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleDriveAction('CONFIGURE_FOLDER')}
+                    disabled={busy !== null}
+                    className="px-3.5 py-2 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs text-[#F5F1E8] flex items-center gap-1"
+                  >
+                    <Save className="w-3.5 h-3.5 text-[#C9A96E]" />
+                    <span>Save</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </form>
+        </div>
+
+        <div className="p-4 rounded-xl bg-[#10131C] border border-[#2B3142] text-xs text-[#9CA3AF] flex items-start gap-2.5">
+          <Info className="w-4 h-4 text-[#C9A96E] shrink-0 mt-0.5" />
+          <span>
+            <strong className="text-[#F5F1E8]">Storage Note:</strong> Free Google accounts include 15 GB total across Gmail, Photos, and Drive. Heavy multi-wedding archives fit best on your studio&apos;s own Google Workspace, Google One, or external hard drive.
+          </span>
+        </div>
+      </div>
+
+      {/* Local Storage Breakdown */}
+      <div className="grid grid-cols-1 md:grid-cols-4 gap-5">
+        <div className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-5">
+          <p className="text-xs text-[#9CA3AF]">Local Cache Total</p>
+          <p className="text-2xl font-serif font-bold text-[#F5F1E8] tabular-nums mt-2">
+            {formatBytes(metrics?.totalBytes)}
+          </p>
+          <p className="text-[11px] text-[#9CA3AF] mt-1 font-mono truncate">
+            {metrics?.provider === 'gdrive' ? 'Drive Primary + Local Cache' : 'Local Disk Primary'}
           </p>
         </div>
 
-        <div className="p-5 rounded-2xl bg-[#141414] border border-[#262626]">
-          <div className="flex items-center justify-between text-[#888888] text-xs">
-            <span>Total Storage Consumed</span>
-            <FolderLock className="w-4 h-4 text-amber-400" />
-          </div>
-          <p className="text-xl font-bold text-white mt-2">
-            {formatMB(metrics?.totalBytes || 0)}
+        <div className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-5">
+          <p className="text-xs text-[#9CA3AF]">Originals Vault</p>
+          <p className="text-2xl font-serif font-bold text-[#C9A96E] tabular-nums mt-2">
+            {formatBytes(metrics?.originalsBytes)}
           </p>
-          <p className="text-[11px] text-[#777777] mt-1">
-            Originals + Previews + Thumbs
+          <p className="text-[11px] text-[#9CA3AF] mt-1">
+            {metrics?.totalOriginalsCount ?? 0} encrypted/private files
           </p>
         </div>
 
-        <div className="p-5 rounded-2xl bg-[#141414] border border-[#262626]">
-          <div className="flex items-center justify-between text-[#888888] text-xs">
-            <span>Guest Access Mode</span>
-            <Globe className="w-4 h-4 text-amber-400" />
-          </div>
-          <p className="text-xl font-bold text-white mt-2">
-            {hostConfig?.mode === 'LOCAL_WIFI' ? 'Local Wi-Fi LAN' : 'Public Tunnel'}
+        <div className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-5">
+          <p className="text-xs text-[#9CA3AF]">Guest Previews (1920px)</p>
+          <p className="text-2xl font-serif font-bold text-[#F5F1E8] tabular-nums mt-2">
+            {formatBytes(metrics?.previewsBytes)}
           </p>
-          <p className="text-[11px] text-amber-400/90 font-mono mt-1 truncate">
-            {hostConfig?.activeUrl || 'http://localhost:3000'}
+          <p className="text-[11px] text-[#9CA3AF] mt-1">
+            {metrics?.totalPreviewsCount ?? 0} optimized previews
           </p>
         </div>
 
-        <div className="p-5 rounded-2xl bg-[#141414] border border-[#262626]">
-          <div className="flex items-center justify-between text-[#888888] text-xs">
-            <span>Privacy Boundary</span>
-            <ShieldCheck className="w-4 h-4 text-green-400" />
-          </div>
-          <p className="text-xl font-bold text-green-400 mt-2">Sealed & Gated</p>
-          <p className="text-[11px] text-[#777777] mt-1">
-            Originals outside public/
+        <div className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-5">
+          <p className="text-xs text-[#9CA3AF]">Gallery Thumbnails (600px)</p>
+          <p className="text-2xl font-serif font-bold text-[#F5F1E8] tabular-nums mt-2">
+            {formatBytes(metrics?.thumbnailsBytes)}
+          </p>
+          <p className="text-[11px] text-[#9CA3AF] mt-1">
+            {metrics?.totalThumbnailsCount ?? 0} fast grid assets
           </p>
         </div>
       </div>
 
-      {/* Guest Remote Access & QR Host Controller */}
-      <div className="p-6 rounded-2xl bg-[#141414] border border-[#262626] space-y-6">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-[#222222]">
+      {/* Guest QR Base URL Routing */}
+      <div className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-6 space-y-5">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-[#10131C] border border-[#2B3142] flex items-center justify-center text-[#C9A96E]">
+            <Globe className="w-5 h-5" />
+          </div>
           <div>
-            <div className="flex items-center space-x-2 text-amber-400 text-xs font-bold uppercase tracking-wider">
-              <Radio className="w-4 h-4 animate-pulse" />
-              <span>Live Guest Host Controller</span>
-            </div>
-            <h2 className="text-lg font-serif font-bold text-white mt-0.5">
-              Event QR Code Destination URL
-            </h2>
-            <p className="text-xs text-[#888888] mt-1">
-              Every table easel QR code automatically encodes this exact domain. Guests scan it with their phone camera to open their gallery.
+            <h2 className="text-lg font-serif font-semibold text-[#F5F1E8]">Guest QR Destination URL</h2>
+            <p className="text-xs text-[#9CA3AF]">
+              Controls the base link embedded into event QR posters for smartphones at the venue or online.
             </p>
-          </div>
-
-          <div className="flex items-center space-x-2">
-            <button
-              onClick={() => {
-                const lanUrl = `http://${hostConfig?.detectedLanIp || '192.168.1.1'}:3000`;
-                handleUpdateHostUrl(lanUrl, 'LOCAL_WIFI');
-              }}
-              disabled={updatingUrl}
-              className="px-3.5 py-2 rounded-xl bg-[#1E1E1E] hover:bg-[#282828] border border-[#333333] text-xs text-[#CCCCCC] font-semibold flex items-center space-x-2 transition-all"
-            >
-              <Wifi className="w-3.5 h-3.5 text-amber-400" />
-              <span>Use Venue Wi-Fi (IP: {hostConfig?.detectedLanIp || 'Detecting...'})</span>
-            </button>
           </div>
         </div>
 
-        {/* Input Bar */}
-        <div className="space-y-2">
-          <label className="text-xs text-[#AAAAAA] font-semibold">
-            Active Public or Local Domain (http:// or https://)
-          </label>
-          <div className="flex flex-col sm:flex-row gap-3">
-            <input
-              type="text"
-              value={inputUrl}
-              onChange={(e) => setInputUrl(e.target.value)}
-              placeholder="e.g. https://ss-wedding.trycloudflare.com or http://192.168.1.150:3000"
-              className="flex-1 bg-[#0D0D0D] border border-[#333333] rounded-xl px-4 py-2.5 text-xs text-white font-mono focus:outline-none focus:border-amber-400"
-            />
-            <button
-              onClick={() => handleUpdateHostUrl()}
-              disabled={updatingUrl}
-              className="px-6 py-2.5 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-bold tracking-wide transition-all disabled:opacity-50"
-            >
-              {updatingUrl ? 'Updating QR Codes...' : 'Update All QR Codes'}
-            </button>
-          </div>
-          <p className="text-[11px] text-[#666666]">
-            Changing this domain instantly updates all existing and new wedding QR codes across posters, printables, and share links.
-          </p>
-        </div>
-      </div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <button
+            type="button"
+            onClick={() => {
+              const lanUrl = `http://${hostConfig?.detectedLanIp || '127.0.0.1'}:3000`;
+              setCustomHostInput(lanUrl);
+              setHostMode('LOCAL_WIFI');
+              handleSaveHost(lanUrl, 'LOCAL_WIFI');
+            }}
+            className={`p-4 rounded-xl border text-left transition-colors ${
+              hostConfig?.mode === 'LOCAL_WIFI'
+                ? 'bg-[#C9A96E]/10 border-[#C9A96E]/40 text-[#F5F1E8]'
+                : 'bg-[#10131C] border-[#2B3142] text-[#9CA3AF] hover:border-[#C9A96E]/40'
+            }`}
+          >
+            <div className="flex items-center gap-2 font-semibold text-[#F5F1E8] mb-1">
+              <Wifi className="w-4 h-4 text-[#C9A96E]" />
+              <span>Venue Wi-Fi LAN Mode</span>
+            </div>
+            <p>
+              Use studio PC IP (<code className="text-[#F5F1E8]">http://{hostConfig?.detectedLanIp || '127.0.0.1'}:3000</code>) for fast offline venue QR scanning over shared Wi-Fi.
+            </p>
+          </button>
 
-      {/* Storage Architecture Breakdown */}
-      <div className="p-6 rounded-2xl bg-[#141414] border border-[#262626] space-y-6">
-        <div>
-          <h2 className="text-lg font-serif font-bold text-white">
-            Storage Directory Hierarchy & Breakdown
-          </h2>
-          <p className="text-xs text-[#888888] mt-0.5">
-            Strict separation between private uncompressed originals and watermarked web previews
-          </p>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {/* Originals */}
-          <div className="p-5 rounded-xl bg-[#181818] border border-[#2E2E2E] space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-white uppercase tracking-wider">
-                Private Originals
-              </span>
-              <span className="px-2 py-0.5 rounded bg-red-500/20 text-red-400 text-[10px] font-mono font-bold">
-                Protected / Auth Gated
-              </span>
+          <div className="p-4 rounded-xl bg-[#10131C] border border-[#2B3142] space-y-2.5">
+            <div className="flex items-center gap-2 font-semibold text-[#F5F1E8]">
+              <Shield className="w-4 h-4 text-[#C9A96E]" />
+              <span>Public HTTPS / Cloudflare Tunnel URL</span>
             </div>
-            <p className="text-2xl font-bold text-white">
-              {formatMB(metrics?.originalsBytes || 0)}
-            </p>
-            <p className="text-xs text-[#888888]">
-              {metrics?.totalOriginalsCount || 0} high-resolution photographs
-            </p>
-            <div className="p-2 bg-[#101010] rounded font-mono text-[10px] text-[#888888] break-all select-all">
-              storage/events/&#123;eventId&#125;/originals
+            <div className="flex gap-2">
+              <label htmlFor="qr-host-url" className="sr-only">
+                Active guest base URL
+              </label>
+              <input
+                id="qr-host-url"
+                type="url"
+                value={customHostInput}
+                onChange={(e) => setCustomHostInput(e.target.value)}
+                placeholder="https://gallery.yourstudio.com"
+                className="flex-1 px-3 py-2 rounded-lg bg-[#181C26] border border-[#2B3142] text-xs text-[#F5F1E8] font-mono"
+              />
+              <button
+                type="button"
+                onClick={() => handleSaveHost(customHostInput, hostMode === 'LOCAL_WIFI' ? 'LOCAL_WIFI' : 'CUSTOM')}
+                disabled={busy !== null}
+                className="px-4 py-2 rounded-lg bg-[#C9A96E] hover:bg-[#D8BC87] text-[#10131C] font-semibold text-xs"
+              >
+                Apply
+              </button>
             </div>
-            <p className="text-[11px] text-[#777777]">
-              Stored completely outside <code>public/</code>. Inaccessible via static URL. Downloadable only by admin or permitted events via <code>/api/photos/original</code>.
-            </p>
-          </div>
-
-          {/* Previews */}
-          <div className="p-5 rounded-xl bg-[#181818] border border-[#2E2E2E] space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-white uppercase tracking-wider">
-                Watermarked Previews
-              </span>
-              <span className="px-2 py-0.5 rounded bg-amber-500/20 text-amber-400 text-[10px] font-mono font-bold">
-                Watermarked
-              </span>
-            </div>
-            <p className="text-2xl font-bold text-white">
-              {formatMB(metrics?.previewsBytes || 0)}
-            </p>
-            <p className="text-xs text-[#888888]">
-              {metrics?.totalPreviewsCount || 0} web-optimized previews
-            </p>
-            <div className="p-2 bg-[#101010] rounded font-mono text-[10px] text-[#888888] break-all select-all">
-              public/uploads/&#123;eventId&#125;/previews
-            </div>
-            <p className="text-[11px] text-[#777777]">
-              Non-destructive preview with photographer logo applied to bottom-right corner. Safe for guests to view on phones.
-            </p>
-          </div>
-
-          {/* Thumbnails */}
-          <div className="p-5 rounded-xl bg-[#181818] border border-[#2E2E2E] space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-white uppercase tracking-wider">
-                Progressive Thumbnails
-              </span>
-              <span className="px-2 py-0.5 rounded bg-green-500/20 text-green-400 text-[10px] font-mono font-bold">
-                Fast Mobile Grid
-              </span>
-            </div>
-            <p className="text-2xl font-bold text-white">
-              {formatMB(metrics?.thumbnailsBytes || 0)}
-            </p>
-            <p className="text-xs text-[#888888]">
-              {metrics?.totalThumbnailsCount || 0} lightweight thumbnails
-            </p>
-            <div className="p-2 bg-[#101010] rounded font-mono text-[10px] text-[#888888] break-all select-all">
-              public/uploads/&#123;eventId&#125;/thumbnails
-            </div>
-            <p className="text-[11px] text-[#777777]">
-              400px progressive web crops that load instantly on guest mobile devices after face matching.
-            </p>
           </div>
         </div>
       </div>

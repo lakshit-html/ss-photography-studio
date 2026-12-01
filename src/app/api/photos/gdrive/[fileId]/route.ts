@@ -1,9 +1,16 @@
 import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
-import path from 'path';
 import prisma from '@/lib/prisma';
-import { requireAdminFromRequest } from '@/lib/auth';
+import { getGuestSessionFromRequest, requireAdminFromRequest } from '@/lib/auth';
 import { GoogleDriveAdapter } from '@/lib/gdrive';
+import { StorageService } from '@/lib/storage';
+import {
+  isValidDriveFileId,
+  isValidIdentifier,
+  resolveContainedPath,
+  sanitizeFilenameSegment,
+  sanitizeHeaderFilename,
+} from '@/lib/paths';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,93 +20,140 @@ export async function GET(
 ) {
   try {
     const { fileId } = params;
-    const eventId = req.nextUrl.searchParams.get('event');
-    const category = req.nextUrl.searchParams.get('cat') || 'previews';
-    const filename = req.nextUrl.searchParams.get('file');
-
-    if (!fileId) {
-      return NextResponse.json({ error: 'Missing Google Drive fileId parameter' }, { status: 400 });
+    if (!fileId || !isValidDriveFileId(fileId)) {
+      return NextResponse.json({ error: 'Invalid Google Drive fileId' }, { status: 400 });
     }
 
-    // 1. Optional Permission Check for Originals
-    if (category === 'originals' && eventId) {
-      const sanitizedEventId = path.basename(eventId);
-      const event = await prisma.event.findFirst({
-        where: {
-          OR: [{ id: sanitizedEventId }, { slug: sanitizedEventId }],
-        },
-      });
+    // Look up Photo record in DB to enforce strict ownership, event isolation, and permission tier
+    const photo = await prisma.photo.findFirst({
+      where: {
+        OR: [
+          { driveOriginalFileId: fileId },
+          { drivePreviewFileId: fileId },
+          { driveThumbnailFileId: fileId },
+          { originalUrl: { contains: `/api/photos/gdrive/${fileId}` } },
+          { previewUrl: { contains: `/api/photos/gdrive/${fileId}` } },
+          { thumbnailUrl: { contains: `/api/photos/gdrive/${fileId}` } },
+        ],
+      },
+      include: {
+        event: { include: { guestAccess: true } },
+      },
+    });
 
-      if (event) {
-        const admin = await requireAdminFromRequest(req);
-        if (!admin) {
-          if (!event.allowGuestDownloads) {
-            return NextResponse.json(
-              { error: 'Original photo downloads are disabled for this event.' },
-              { status: 403 }
-            );
-          }
-          if (event.downloadWatermarkedOnly) {
-            return NextResponse.json(
-              { error: 'High-res original downloads are reserved for studio administrators.' },
-              { status: 403 }
-            );
-          }
+    if (!photo || !photo.event) {
+      return NextResponse.json({ error: 'Photo not found or not authorized' }, { status: 404 });
+    }
+
+    const studioId = photo.studioId || photo.event.studioId || 'studio_default';
+    const isOriginalAsset =
+      photo.driveOriginalFileId === fileId ||
+      photo.originalUrl.includes(`/api/photos/gdrive/${fileId}`);
+    const category: 'originals' | 'previews' | 'thumbnails' = isOriginalAsset
+      ? 'originals'
+      : photo.driveThumbnailFileId === fileId || photo.thumbnailUrl.includes(fileId)
+        ? 'thumbnails'
+        : 'previews';
+
+    const admin = await requireAdminFromRequest(req);
+    const isOwnerAdmin = !!(admin && admin.studioId === studioId);
+
+    if (!isOwnerAdmin) {
+      const ev = photo.event;
+      const ga = ev.guestAccess;
+      const accessPaused = ev.guestAccessPaused || ga?.accessPaused;
+      const exp = ga?.expiresAt || ev.expiresAt;
+      if (!ev.isPublic || ev.status === 'ARCHIVED' || accessPaused || (exp && exp.getTime() < Date.now())) {
+        return NextResponse.json({ error: 'Event gallery access unavailable' }, { status: 403 });
+      }
+
+      const guestSession = await getGuestSessionFromRequest(req);
+      const allowBrowse = !!ga?.allowEventWideBrowse;
+      const hasMatchedPhoto = !!(
+        guestSession &&
+        guestSession.eventId === ev.id &&
+        guestSession.studioId === studioId &&
+        guestSession.photoIds.includes(photo.id)
+      );
+
+      if (!hasMatchedPhoto && !allowBrowse) {
+        return NextResponse.json(
+          { error: 'Please scan your selfie in this event gallery to access matched photographs.' },
+          { status: 403 }
+        );
+      }
+
+      if (isOriginalAsset) {
+        const allowDownloads = ga?.allowMatchDownloads ?? ev.allowGuestDownloads;
+        const allowOriginals = allowDownloads && !ev.downloadWatermarkedOnly && (ga?.allowOriginalDownloads ?? true);
+        if (!allowOriginals) {
+          return NextResponse.json(
+            { error: 'High-resolution original downloads are disabled for guests.' },
+            { status: 403 }
+          );
         }
       }
     }
 
-    // 2. High-Speed Local Cache Optimization (When running on venue laptop with local storage)
-    if (filename && eventId) {
-      const safeFilename = path.basename(filename);
-      const localCandidates = [
-        path.resolve(process.cwd(), `public/uploads/${eventId}/${category}/${safeFilename}`),
-        path.resolve(process.cwd(), `storage/events/${eventId}/originals/${safeFilename}`),
-      ];
+    const downloadName = sanitizeHeaderFilename(photo.filename);
 
-      for (const cand of localCandidates) {
-        if (fs.existsSync(cand)) {
-          const diskBuffer = await fs.promises.readFile(cand);
-          return new NextResponse(new Uint8Array(diskBuffer), {
-            status: 200,
-            headers: {
-              'Content-Type': 'image/jpeg',
-              'Cache-Control': 'public, max-age=31536000, immutable',
-              'Content-Disposition': category === 'originals' ? `attachment; filename="${safeFilename}"` : 'inline',
-            },
-          });
-        }
-      }
-    }
-
-    // 3. Cloud Retrieval: Securely stream directly from Google Drive API (supports > 4.5 MB originals cleanly)
-    if (GoogleDriveAdapter.isConfigured()) {
+    // Try verified local cache first for fast desktop/venue response
+    if (isValidIdentifier(photo.eventId)) {
       try {
-        const driveResponse = await GoogleDriveAdapter.streamFile(fileId);
-        const headers: Record<string, string> = {
-          'Content-Type': driveResponse.headers.get('content-type') || 'image/jpeg',
-          'Cache-Control': 'public, max-age=31536000, stale-while-revalidate=86400',
-          'Content-Disposition':
-            category === 'originals' ? `attachment; filename="${filename || fileId + '.jpg'}"` : 'inline',
-        };
-        const contentLen = driveResponse.headers.get('content-length');
-        if (contentLen) headers['Content-Length'] = contentLen;
+        const sourceUrl = isOriginalAsset
+          ? photo.originalUrl
+          : category === 'thumbnails'
+            ? photo.thumbnailUrl
+            : photo.previewUrl;
+        const urlObj = new URL(sourceUrl, 'http://localhost');
+        const urlFile = urlObj.searchParams.get('file');
+        if (urlFile) {
+          const safeUrlFile = sanitizeFilenameSegment(urlFile);
+          const candidate =
+            category === 'originals'
+              ? resolveContainedPath(StorageService.getPrivateBaseDir(), photo.eventId, 'originals', safeUrlFile)
+              : resolveContainedPath(StorageService.getPublicBaseDir(), photo.eventId, category, safeUrlFile);
 
-        return new NextResponse(driveResponse.body, {
-          status: 200,
-          headers,
-        });
-      } catch (gdriveErr: any) {
-        console.error(`[Google Drive Stream Error] for fileId ${fileId}:`, gdriveErr.message);
-        // Fallback: If direct API download encounters an issue, redirect to Google Drive's web viewer or thumbnail
-        return NextResponse.redirect(`https://lh3.googleusercontent.com/d/${fileId}=s1600`, 307);
+          if (fs.existsSync(candidate)) {
+            const diskBuffer = await fs.promises.readFile(candidate);
+            return new NextResponse(new Uint8Array(diskBuffer), {
+              status: 200,
+              headers: {
+                'Content-Type': 'image/jpeg',
+                'Cache-Control': isOriginalAsset ? 'private, max-age=3600' : 'private, max-age=86400',
+                'Content-Disposition': isOriginalAsset
+                  ? `attachment; filename="${downloadName}"`
+                  : 'inline',
+              },
+            });
+          }
+        }
+      } catch {
+        // Fallback to Drive stream
       }
     }
 
-    // 4. Fallback if credentials not yet configured
-    return NextResponse.redirect(`https://lh3.googleusercontent.com/d/${fileId}=s1600`, 307);
+    if (!(await GoogleDriveAdapter.isConfiguredForStudio(studioId))) {
+      return NextResponse.json({ error: 'Studio Google Drive is currently disconnected' }, { status: 503 });
+    }
+
+    const driveResponse = await GoogleDriveAdapter.streamFile(fileId, studioId);
+    const headers: Record<string, string> = {
+      'Content-Type': driveResponse.headers.get('content-type') || 'image/jpeg',
+      'Cache-Control': isOriginalAsset ? 'private, max-age=3600' : 'private, max-age=86400',
+      'Content-Disposition': isOriginalAsset
+        ? `attachment; filename="${downloadName}"`
+        : 'inline',
+    };
+    const contentLen = driveResponse.headers.get('content-length');
+    if (contentLen) headers['Content-Length'] = contentLen;
+
+    return new NextResponse(driveResponse.body, {
+      status: 200,
+      headers,
+    });
   } catch (err: any) {
     console.error('Google Drive photo route error:', err);
-    return NextResponse.json({ error: 'Failed to stream photo from Google Drive' }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to retrieve photograph' }, { status: 500 });
   }
 }

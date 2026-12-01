@@ -1,43 +1,39 @@
-# SS PHOTOGRAPHY — PRODUCTION DOCKERFILE FOR GOOGLE CLOUD RUN
-# Fully containerized Next.js 14 + ONNX Runtime (YuNet + SFace) + Sharp
-
 FROM node:20-slim AS base
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+  openssl \
+  ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /app
 
-# Install native dependencies required for Sharp and ONNX Runtime on Linux
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libc6 \
-    libstdc++6 \
-    libgomp1 \
-    ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+COPY package.json package-lock.json ./
+COPY prisma ./prisma
+COPY scripts ./scripts
 
-FROM base AS dependencies
-COPY package.json package-lock.json* ./
-COPY prisma ./prisma/
-RUN npm ci
+RUN npm ci --omit=dev
 
-FROM base AS builder
-COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .
-ENV NEXT_TELEMETRY_DISABLED=1
+
+RUN node scripts/prepare-prisma.cjs && npm run build \
+  && mkdir -p .next/standalone/.next \
+  && cp -r .next/static .next/standalone/.next/static \
+  && cp -r public .next/standalone/public \
+  && cp -r models .next/standalone/models \
+  && cp -r prisma .next/standalone/prisma \
+  && cp -r scripts .next/standalone/scripts
+
+RUN addgroup --system --gid 1001 nodejs && adduser --system --uid 1001 nextjs
+RUN mkdir -p /app/storage /app/public/uploads /app/.vowlens /app/backups \
+  && chown -R nextjs:nodejs /app
+
+USER nextjs
+
 ENV NODE_ENV=production
-RUN npx prisma generate
-RUN npm run build
+ENV PORT=3000
+ENV HOSTNAME=0.0.0.0
+ENV VOWLENS_AUTO_DB_PUSH=true
 
-FROM base AS runner
-ENV NODE_ENV=production
-ENV PORT=8080
-ENV HOSTNAME="0.0.0.0"
+EXPOSE 3000
 
-# Copy built application and neural network ONNX models
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/.next ./.next
-COPY --from=builder /app/node_modules ./node_modules
-COPY --from=builder /app/package.json ./package.json
-COPY --from=builder /app/models ./models
-COPY --from=builder /app/prisma ./prisma
-
-EXPOSE 8080
-
-CMD ["npm", "start"]
+CMD ["sh", "-c", "node scripts/prepare-prisma.cjs && exec node .next/standalone/server.js"]

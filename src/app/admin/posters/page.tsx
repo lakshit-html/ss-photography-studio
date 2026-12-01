@@ -1,163 +1,331 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
-import { QrCode, Download, Printer, Sparkles, ExternalLink } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import Link from 'next/link';
+import {
+  QrCode,
+  Download,
+  ExternalLink,
+  Copy,
+  Check,
+  Printer,
+  RefreshCw,
+  PauseCircle,
+  PlayCircle,
+  Sparkles,
+} from 'lucide-react';
+import VowLensLogo from '@/components/VowLensLogo';
 
-export default function AdminPostersPage() {
-  const [events, setEvents] = useState<any[]>([]);
-  const [selectedEventId, setSelectedEventId] = useState('');
+interface EventItem {
+  id: string;
+  title: string;
+  slug: string;
+  eventDate: string;
+  location?: string | null;
+  status: string;
+  isPublic: boolean;
+  guestAccessPaused: boolean;
+  qrCodeDataUrl?: string | null;
+  guestUrl?: string;
+}
+
+export default function PostersStudioPage() {
+  const [events, setEvents] = useState<EventItem[]>([]);
+  const [selectedId, setSelectedId] = useState('');
+  const [theme, setTheme] = useState<'ivory' | 'midnight'>('ivory');
+  const [headline, setHeadline] = useState('Scan to Find Your Wedding Photos');
+  const [loading, setLoading] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const [togglingPause, setTogglingPause] = useState(false);
+
+  const loadEvents = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/events');
+      if (res.ok) {
+        const list = (await res.json()) as EventItem[];
+        setEvents(list);
+        if (list.length > 0 && !selectedId) {
+          setSelectedId(list[0].id);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to load events for posters:', err);
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedId]);
 
   useEffect(() => {
-    fetch('/api/events')
-      .then((res) => res.json())
-      .then((data) => {
-        setEvents(data);
-        if (data.length > 0) setSelectedEventId(data[0].id);
-      });
-  }, []);
+    loadEvents();
+  }, [loadEvents]);
 
-  const selectedEvent = events.find((e) => e.id === selectedEventId) || events[0];
+  const activeEvent = events.find((e) => e.id === selectedId) || events[0] || null;
+  const guestUrl = activeEvent
+    ? activeEvent.guestUrl || `${typeof window !== 'undefined' ? window.location.origin : ''}/event/${activeEvent.slug}`
+    : '';
+
+  const copyGuestLink = async () => {
+    if (!guestUrl) return;
+    await navigator.clipboard.writeText(guestUrl);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const togglePause = async () => {
+    if (!activeEvent) return;
+    setTogglingPause(true);
+    try {
+      const res = await fetch(`/api/events/${activeEvent.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ guestAccessPaused: !activeEvent.guestAccessPaused }),
+      });
+      if (res.ok) {
+        await loadEvents();
+      }
+    } finally {
+      setTogglingPause(false);
+    }
+  };
+
+  const qrQuery = new URLSearchParams({
+    theme,
+    headline,
+  }).toString();
 
   return (
-    <div className="p-8 sm:p-12 max-w-7xl mx-auto w-full space-y-10">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#1C1C1C] pb-6">
+    <div className="space-y-8">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 print:hidden">
         <div>
-          <span className="text-[10px] uppercase tracking-[0.3em] text-brand-400 font-semibold font-sans">
-            Print & Physical Collateral
-          </span>
-          <h1 className="font-serif text-3xl sm:text-4xl font-bold text-white mt-1">
-            Wedding Table Easel QR Posters
+          <h1 className="text-2xl sm:text-3xl font-serif font-bold text-[#F5F1E8]">
+            QR Codes &amp; Print Posters
           </h1>
+          <p className="text-sm text-[#9CA3AF] mt-1">
+            Generate branded VowLens reception cards and test guest QR links before printing for tables or welcome easels.
+          </p>
         </div>
 
-        <div className="flex items-center space-x-3">
-          <select
-            value={selectedEventId}
-            onChange={(e) => setSelectedEventId(e.target.value)}
-            className="px-4 py-2.5 rounded-xl bg-[#141414] border border-[#222222] text-white text-xs focus:outline-none focus:border-brand-500"
-          >
-            {events.map((evt) => (
-              <option key={evt.id} value={evt.id}>
-                {evt.title}
-              </option>
-            ))}
-          </select>
-
-          {selectedEvent && (
-            <a
-              href={`/api/events/${selectedEvent.id}/qr?format=poster`}
-              download
-              className="flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-brand-500 text-white font-semibold text-xs uppercase tracking-widest hover:bg-brand-400 shadow-lg shadow-brand-500/20"
-            >
-              <Download className="w-4 h-4" />
-              <span>Download Vector Poster (SVG)</span>
-            </a>
-          )}
-        </div>
+        <button
+          onClick={loadEvents}
+          className="self-start sm:self-auto px-4 py-2.5 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs font-medium text-[#F5F1E8] hover:border-[#C9A96E]/60 flex items-center gap-2"
+        >
+          <RefreshCw className={`w-4 h-4 text-[#C9A96E] ${loading ? 'animate-spin' : ''}`} />
+          <span>Refresh Events</span>
+        </button>
       </div>
 
-      {selectedEvent ? (
+      {!activeEvent ? (
+        <div className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-10 text-center space-y-4">
+          <QrCode className="w-10 h-10 text-[#C9A96E] mx-auto" />
+          <h2 className="text-xl font-serif font-semibold text-[#F5F1E8]">No Events Found</h2>
+          <p className="text-sm text-[#9CA3AF]">
+            Create a wedding event first to generate a guest QR poster.
+          </p>
+          <Link
+            href="/admin/events"
+            className="inline-flex px-5 py-2.5 rounded-xl bg-[#C9A96E] text-[#10131C] font-semibold text-xs"
+          >
+            Go to Events
+          </Link>
+        </div>
+      ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-          {/* Printable Poster Visual Preview */}
-          <div className="lg:col-span-7 rounded-3xl bg-[#141414] border border-[#222222] p-8 flex flex-col items-center">
-            <div className="w-full max-w-md bg-[#FAF8F5] text-[#111111] rounded-2xl shadow-2xl p-8 border border-[#E5DEC9] space-y-8 text-center relative overflow-hidden">
-              <div className="absolute inset-2 border border-[#E5DEC9] pointer-events-none rounded-xl" />
+          {/* Controls */}
+          <div className="lg:col-span-5 bg-[#181C26] border border-[#2B3142] rounded-2xl p-6 space-y-5 print:hidden">
+            <div>
+              <label htmlFor="poster-event-select" className="block text-xs font-medium text-[#9CA3AF] mb-2">
+                Select Wedding Event
+              </label>
+              <select
+                id="poster-event-select"
+                value={activeEvent.id}
+                onChange={(e) => setSelectedId(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-sm text-[#F5F1E8]"
+              >
+                {events.map((ev) => (
+                  <option key={ev.id} value={ev.id}>
+                    {ev.title} ({new Date(ev.eventDate).toLocaleDateString()})
+                  </option>
+                ))}
+              </select>
+            </div>
 
-              <div className="space-y-1 pt-2">
-                <p className="font-serif text-sm font-bold tracking-[0.25em] text-[#111111]">
-                  SS PHOTOGRAPHY
-                </p>
-                <p className="text-[9px] uppercase tracking-[0.3em] text-brand-600 font-semibold font-sans">
-                  LUXURY WEDDING MEMORIES
-                </p>
-                <div className="w-12 h-[1px] bg-brand-500 mx-auto mt-2" />
+            <div>
+              <label htmlFor="poster-headline" className="block text-xs font-medium text-[#9CA3AF] mb-2">
+                Poster Callout Headline
+              </label>
+              <input
+                id="poster-headline"
+                type="text"
+                value={headline}
+                onChange={(e) => setHeadline(e.target.value)}
+                maxLength={70}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-sm text-[#F5F1E8]"
+              />
+            </div>
+
+            <div>
+              <span className="block text-xs font-medium text-[#9CA3AF] mb-2">Card Theme</span>
+              <div className="grid grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setTheme('ivory')}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-medium transition-colors ${
+                    theme === 'ivory'
+                      ? 'bg-[#F5F1E8] text-[#10131C] border-[#C9A96E]'
+                      : 'bg-[#10131C] text-[#9CA3AF] border-[#2B3142]'
+                  }`}
+                >
+                  Warm Ivory Print
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTheme('midnight')}
+                  className={`py-2.5 px-3 rounded-xl border text-xs font-medium transition-colors ${
+                    theme === 'midnight'
+                      ? 'bg-[#C9A96E] text-[#10131C] border-[#C9A96E]'
+                      : 'bg-[#10131C] text-[#9CA3AF] border-[#2B3142]'
+                  }`}
+                >
+                  Midnight Navy Display
+                </button>
+              </div>
+            </div>
+
+            {/* Guest Link & Access */}
+            <div className="p-4 rounded-xl bg-[#10131C] border border-[#2B3142] space-y-3">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[#9CA3AF]">Guest Gallery URL</span>
+                <span
+                  className={
+                    activeEvent.guestAccessPaused ? 'text-amber-300 font-medium' : 'text-emerald-400 font-medium'
+                  }
+                >
+                  {activeEvent.guestAccessPaused ? 'Paused' : 'Active'}
+                </span>
+              </div>
+              <p className="text-xs font-mono text-[#F5F1E8] break-all">{guestUrl}</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={copyGuestLink}
+                  className="px-3 py-2 rounded-lg bg-[#181C26] border border-[#2B3142] hover:border-[#C9A96E]/60 text-xs text-[#F5F1E8] flex items-center gap-1.5"
+                >
+                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5 text-[#C9A96E]" />}
+                  <span>{copied ? 'Copied' : 'Copy Link'}</span>
+                </button>
+                <Link
+                  href={`/event/${activeEvent.slug}`}
+                  target="_blank"
+                  className="px-3 py-2 rounded-lg bg-[#181C26] border border-[#2B3142] hover:border-[#C9A96E]/60 text-xs text-[#F5F1E8] flex items-center gap-1.5"
+                >
+                  <ExternalLink className="w-3.5 h-3.5 text-[#C9A96E]" />
+                  <span>Test Guest Link</span>
+                </Link>
+                <button
+                  type="button"
+                  onClick={togglePause}
+                  disabled={togglingPause}
+                  className="px-3 py-2 rounded-lg bg-[#181C26] border border-[#2B3142] hover:border-amber-400/50 text-xs text-[#F5F1E8] flex items-center gap-1.5"
+                >
+                  {activeEvent.guestAccessPaused ? (
+                    <>
+                      <PlayCircle className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>Resume Access</span>
+                    </>
+                  ) : (
+                    <>
+                      <PauseCircle className="w-3.5 h-3.5 text-amber-300" />
+                      <span>Pause Access</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* Downloads */}
+            <div className="space-y-2.5 pt-2">
+              <a
+                href={`/api/events/${activeEvent.id}/qr?format=poster&${qrQuery}`}
+                className="w-full py-3 px-4 rounded-xl bg-[#C9A96E] hover:bg-[#D8BC87] text-[#10131C] font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
+              >
+                <Download className="w-4 h-4" />
+                <span>Download Printable Vector Poster (SVG)</span>
+              </a>
+              <div className="grid grid-cols-3 gap-2">
+                <a
+                  href={`/api/events/${activeEvent.id}/qr?format=png`}
+                  className="py-2.5 px-3 rounded-xl bg-[#10131C] border border-[#2B3142] hover:border-[#C9A96E]/60 text-xs text-center text-[#F5F1E8]"
+                >
+                  QR PNG
+                </a>
+                <a
+                  href={`/api/events/${activeEvent.id}/qr?format=svg`}
+                  className="py-2.5 px-3 rounded-xl bg-[#10131C] border border-[#2B3142] hover:border-[#C9A96E]/60 text-xs text-center text-[#F5F1E8]"
+                >
+                  QR SVG
+                </a>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="py-2.5 px-3 rounded-xl bg-[#10131C] border border-[#2B3142] hover:border-[#C9A96E]/60 text-xs text-[#F5F1E8] flex items-center justify-center gap-1"
+                >
+                  <Printer className="w-3.5 h-3.5 text-[#C9A96E]" />
+                  <span>Print</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Live Branded Poster Preview */}
+          <div className="lg:col-span-7 flex justify-center">
+            <div
+              className={`w-full max-w-md rounded-3xl p-8 sm:p-10 shadow-2xl border-2 text-center space-y-6 transition-colors ${
+                theme === 'ivory'
+                  ? 'bg-[#F5F1E8] text-[#10131C] border-[#C9A96E]'
+                  : 'bg-[#10131C] text-[#F5F1E8] border-[#C9A96E]/60'
+              }`}
+            >
+              <div className="flex justify-center">
+                <VowLensLogo theme={theme === 'ivory' ? 'light' : 'dark'} size="md" />
               </div>
 
-              <div className="space-y-1">
-                <h3 className="font-serif text-2xl font-bold uppercase tracking-wider text-[#111111]">
-                  {selectedEvent.title}
-                </h3>
-                <p className="text-[10px] uppercase tracking-widest text-[#777777]">
-                  {new Date(selectedEvent.eventDate).toLocaleDateString('en-US', {
+              <div className="space-y-2">
+                <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-[#C9A96E]">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Private Guest Discovery</span>
+                </div>
+                <h2 className="text-2xl sm:text-3xl font-serif font-bold leading-tight">
+                  {activeEvent.title}
+                </h2>
+                <p className={`text-xs ${theme === 'ivory' ? 'text-[#4B5563]' : 'text-[#9CA3AF]'}`}>
+                  {new Date(activeEvent.eventDate).toLocaleDateString('en-US', {
                     month: 'long',
                     day: 'numeric',
                     year: 'numeric',
                   })}{' '}
-                  • {selectedEvent.location || 'Wedding Celebration'}
+                  &bull; {activeEvent.location || 'Wedding Celebration'}
                 </p>
               </div>
 
-              {/* QR Code */}
-              <div className="w-48 h-48 mx-auto p-3 bg-white rounded-xl shadow-lg border border-[#EAE6DF] flex items-center justify-center">
-                {selectedEvent.qrCodeDataUrl ? (
-                  <img
-                    src={selectedEvent.qrCodeDataUrl}
-                    alt="Event QR"
-                    className="w-full h-full object-contain"
-                  />
-                ) : (
-                  <QrCode className="w-24 h-24 text-gray-400" />
-                )}
+              <div className="inline-block p-4 rounded-2xl bg-white border border-[#C9A96E]/40 shadow-md">
+                <img
+                  src={`/api/events/${activeEvent.id}/qr?format=png`}
+                  alt={`QR Code for ${activeEvent.title}`}
+                  className="w-48 h-48 mx-auto"
+                />
               </div>
 
-              <div className="space-y-1.5 pb-2">
-                <p className="font-serif text-lg font-bold text-[#111111]">
-                  Find Your Wedding Photos
-                </p>
-                <p className="text-[11px] text-[#555555] leading-relaxed">
-                  1. Scan this QR code with your smartphone camera
-                  <br />
-                  2. Take a quick selfie on the gallery page
-                  <br />
-                  3. AI will instantly discover all your photos!
+              <div className="space-y-1.5">
+                <p className="font-serif font-semibold text-base">{headline}</p>
+                <p className={`text-xs ${theme === 'ivory' ? 'text-[#4B5563]' : 'text-[#9CA3AF]'}`}>
+                  Open your phone camera, scan this code, take a quick selfie, and unlock your moments instantly.
                 </p>
               </div>
-            </div>
-          </div>
-
-          {/* Printing Guidelines & Specs */}
-          <div className="lg:col-span-5 rounded-3xl bg-[#111111] border border-[#222222] p-8 space-y-6">
-            <h3 className="font-serif text-xl font-bold text-white">Printing Instructions</h3>
-
-            <div className="space-y-4 text-xs text-[#888888] leading-relaxed">
-              <p>
-                This poster is pre-formatted in high-resolution vector format, making it suitable for:
-              </p>
-
-              <ul className="space-y-2 list-disc list-inside text-[#CCCCCC]">
-                <li><strong>Table Easels:</strong> 5" x 7" or 8" x 10" table stand displays.</li>
-                <li><strong>Welcome Entry Easel:</strong> A3 or A4 foam board prints at the venue entrance.</li>
-                <li><strong>Bar & Buffet Displays:</strong> Compact table tents for guest awareness.</li>
-              </ul>
-
-              <p>
-                For best luxury appearance, print on <strong>300 GSM textured ivory or matte linen cardstock</strong>.
-              </p>
-            </div>
-
-            <div className="pt-4 border-t border-[#222222] space-y-3">
-              <a
-                href={`/api/events/${selectedEvent.id}/qr?format=poster`}
-                download
-                className="w-full py-3.5 rounded-full bg-brand-500 text-white font-semibold text-xs uppercase tracking-widest hover:bg-brand-400 transition-all flex items-center justify-center space-x-2"
-              >
-                <Download className="w-4 h-4" />
-                <span>Download Printable Poster</span>
-              </a>
-
-              <a
-                href={`/api/events/${selectedEvent.id}/qr?format=png`}
-                download
-                className="w-full py-3 rounded-full bg-[#1A1A1A] text-[#AAAAAA] hover:text-white font-semibold text-xs uppercase tracking-widest transition-all flex items-center justify-center space-x-2 border border-[#2A2A2A]"
-              >
-                <QrCode className="w-4 h-4" />
-                <span>Download Raw QR Code Only (PNG)</span>
-              </a>
             </div>
           </div>
         </div>
-      ) : (
-        <div className="p-12 text-center text-[#666666]">No wedding event selected.</div>
       )}
     </div>
   );

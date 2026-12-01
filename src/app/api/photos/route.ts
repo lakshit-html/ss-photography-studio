@@ -1,18 +1,26 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
-import { requireAdminFromRequest } from '@/lib/auth';
+import { requireStudioOrIngestAuth, writeAuditLog } from '@/lib/auth';
 import { StorageService } from '@/lib/storage';
+import { isValidDriveFileId } from '@/lib/paths';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: NextRequest) {
   try {
-    const admin = await requireAdminFromRequest(req);
-    const eventId = req.nextUrl.searchParams.get('eventId');
-    const limit = parseInt(req.nextUrl.searchParams.get('limit') || '50', 10);
-    const page = parseInt(req.nextUrl.searchParams.get('page') || '1', 10);
+    const auth = await requireStudioOrIngestAuth(req);
+    if (!auth) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
 
-    const where = eventId ? { eventId } : {};
+    const eventId = req.nextUrl.searchParams.get('eventId');
+    const rawLimit = parseInt(req.nextUrl.searchParams.get('limit') || '50', 10);
+    const rawPage = parseInt(req.nextUrl.searchParams.get('page') || '1', 10);
+    const limit = Math.min(100, Math.max(1, Number.isFinite(rawLimit) ? rawLimit : 50));
+    const page = Math.max(1, Number.isFinite(rawPage) ? rawPage : 1);
+
+    const where: any = { studioId: auth.studioId };
+    if (eventId) where.eventId = eventId;
 
     const [photos, total] = await Promise.all([
       prisma.photo.findMany({
@@ -22,42 +30,33 @@ export async function GET(req: NextRequest) {
         take: limit,
         include: {
           event: {
-            select: { id: true, title: true, slug: true, downloadWatermarkedOnly: true, allowGuestDownloads: true },
+            select: { id: true, title: true, slug: true },
           },
         },
       }),
       prisma.photo.count({ where }),
     ]);
 
-    // If caller is NOT an admin, strip or mask originalUrl unless event explicitly allows original guest downloads
-    const sanitizedPhotos = photos.map((p) => {
-      const canAccessOriginal = !!admin || (!p.event.downloadWatermarkedOnly && p.event.allowGuestDownloads);
-      return {
+    return NextResponse.json({
+      photos: photos.map((p) => ({
         id: p.id,
         filename: p.filename,
         previewUrl: p.previewUrl,
         thumbnailUrl: p.thumbnailUrl,
-        originalUrl: canAccessOriginal ? p.originalUrl : null,
+        originalUrl: p.originalUrl,
         fileSize: p.fileSize,
         width: p.width,
         height: p.height,
         format: p.format,
         faceCount: p.faceCount,
         source: p.source,
+        uploadStatus: p.uploadStatus,
         createdAt: p.createdAt,
-        event: {
-          id: p.event.id,
-          title: p.event.title,
-          slug: p.event.slug,
-        },
-      };
-    });
-
-    return NextResponse.json({
-      photos: sanitizedPhotos,
+        event: p.event,
+      })),
       total,
       page,
-      totalPages: Math.ceil(total / limit),
+      totalPages: Math.max(1, Math.ceil(total / limit)),
     });
   } catch (err: any) {
     console.error('Fetch photos error:', err);
@@ -67,58 +66,39 @@ export async function GET(req: NextRequest) {
 
 export async function DELETE(req: NextRequest) {
   try {
-    const admin = await requireAdminFromRequest(req);
-    const ingestKeyHeader = req.headers.get('x-camera-ingest-key');
-    const validIngestKey = process.env.CAMERA_INGEST_API_KEY || 'ss_cam_ingest_key_wedding_2026';
-
-    const isAuthorized = !!admin || (ingestKeyHeader && ingestKeyHeader === validIngestKey);
-    if (!isAuthorized) {
-      return NextResponse.json({ error: 'Unauthorized: Admin or camera key required' }, { status: 401 });
+    const auth = await requireStudioOrIngestAuth(req);
+    if (!auth) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const body = await req.json();
-    const { id, filename, eventId } = body;
+    const { id, filename, eventId, deleteDrive } = body || {};
 
-    if (!id && !filename) {
-      return NextResponse.json({ error: 'Photo ID or filename is required' }, { status: 400 });
+    if (!id && (!filename || !eventId)) {
+      return NextResponse.json(
+        { error: 'Photo id, or both filename and eventId, are required' },
+        { status: 400 }
+      );
     }
 
     let photosToDelete: any[] = [];
 
     if (id) {
-      const photo = await prisma.photo.findUnique({
-        where: { id },
+      const photo = await prisma.photo.findFirst({
+        where: { id, studioId: auth.studioId },
       });
       if (photo) photosToDelete.push(photo);
-    } else if (filename) {
-      // Resolve event if eventId provided (slug or cuid)
-      let resolvedEventId = eventId;
-      if (eventId) {
-        const ev = await prisma.event.findFirst({
-          where: { OR: [{ id: eventId }, { slug: eventId }] },
-          select: { id: true },
-        });
-        if (ev) resolvedEventId = ev.id;
-      }
-
-      const whereClause: any = { filename };
-      if (resolvedEventId) {
-        whereClause.eventId = resolvedEventId;
-      }
-
-      photosToDelete = await prisma.photo.findMany({
-        where: whereClause,
+    } else if (filename && eventId) {
+      const ev = await prisma.event.findFirst({
+        where: {
+          studioId: auth.studioId,
+          OR: [{ id: eventId }, { slug: eventId }],
+        },
+        select: { id: true },
       });
-
-      // Fallback: check if stored filename ends with the target filename
-      if (photosToDelete.length === 0) {
+      if (ev) {
         photosToDelete = await prisma.photo.findMany({
-          where: {
-            filename: {
-              endsWith: filename,
-            },
-            ...(resolvedEventId ? { eventId: resolvedEventId } : {}),
-          },
+          where: { studioId: auth.studioId, eventId: ev.id, filename },
         });
       }
     }
@@ -131,12 +111,12 @@ export async function DELETE(req: NextRequest) {
     const deletedIds: string[] = [];
 
     for (const photo of photosToDelete) {
-      // Clean up files across local disk, S3, and Google Drive
-      await StorageService.deleteFile(photo.originalUrl);
-      await StorageService.deleteFile(photo.previewUrl);
-      await StorageService.deleteFile(photo.thumbnailUrl);
+      if (deleteDrive !== false) {
+        await StorageService.deleteFile(photo.originalUrl, auth.studioId);
+        await StorageService.deleteFile(photo.previewUrl, auth.studioId);
+        await StorageService.deleteFile(photo.thumbnailUrl, auth.studioId);
+      }
 
-      // Decrement event storage usage
       await prisma.event
         .update({
           where: { id: photo.eventId },
@@ -148,14 +128,18 @@ export async function DELETE(req: NextRequest) {
         })
         .catch(() => {});
 
-      // Delete from Prisma (cascades to face embeddings)
-      await prisma.photo.delete({
-        where: { id: photo.id },
-      });
-
+      await prisma.photo.delete({ where: { id: photo.id } });
       deletedCount++;
       deletedIds.push(photo.id);
     }
+
+    await writeAuditLog({
+      studioId: auth.studioId,
+      actorEmail: auth.actorEmail,
+      action: 'PHOTO_DELETED',
+      entityType: 'Photo',
+      entityId: deletedIds.join(','),
+    });
 
     return NextResponse.json({ success: true, deletedCount, deletedIds });
   } catch (err: any) {
@@ -166,36 +150,43 @@ export async function DELETE(req: NextRequest) {
 
 export async function PATCH(req: NextRequest) {
   try {
-    const admin = await requireAdminFromRequest(req);
-    const ingestKeyHeader = req.headers.get('x-camera-ingest-key');
-    const validIngestKey = process.env.CAMERA_INGEST_API_KEY || 'ss_cam_ingest_key_wedding_2026';
-
-    if (!admin && ingestKeyHeader !== validIngestKey) {
+    const auth = await requireStudioOrIngestAuth(req);
+    if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
     const { id, originalDriveFileId, originalSafeFilename } = await req.json();
-    if (!id || !originalDriveFileId) {
-      return NextResponse.json({ error: 'Photo id and originalDriveFileId are required' }, { status: 400 });
+    if (!id || !originalDriveFileId || !isValidDriveFileId(originalDriveFileId)) {
+      return NextResponse.json(
+        { error: 'Valid photo id and originalDriveFileId are required' },
+        { status: 400 }
+      );
     }
 
-    const photo = await prisma.photo.findUnique({ where: { id } });
+    const photo = await prisma.photo.findFirst({
+      where: { id, studioId: auth.studioId },
+    });
     if (!photo) {
       return NextResponse.json({ error: 'Photo not found' }, { status: 404 });
     }
 
-    // Remove temporary smaller original from Drive if different
     if (photo.originalUrl && !photo.originalUrl.includes(originalDriveFileId)) {
-      await StorageService.deleteFile(photo.originalUrl).catch(() => {});
+      await StorageService.deleteFile(photo.originalUrl, auth.studioId).catch(() => {});
     }
 
     const safeName =
-      originalSafeFilename || `${Date.now()}_${photo.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
-    const newOriginalUrl = `/api/photos/gdrive/${encodeURIComponent(originalDriveFileId)}?event=${photo.eventId}&cat=originals&file=${encodeURIComponent(safeName)}`;
+      typeof originalSafeFilename === 'string' && originalSafeFilename.trim()
+        ? originalSafeFilename.replace(/[^a-zA-Z0-9._-]/g, '_')
+        : `${Date.now()}_${photo.filename.replace(/[^a-zA-Z0-9._-]/g, '_')}`;
+    const newOriginalUrl = `/api/photos/gdrive/${encodeURIComponent(originalDriveFileId)}?event=${encodeURIComponent(photo.eventId)}&cat=originals&file=${encodeURIComponent(safeName)}`;
 
     await prisma.photo.update({
       where: { id: photo.id },
-      data: { originalUrl: newOriginalUrl },
+      data: {
+        originalUrl: newOriginalUrl,
+        driveOriginalFileId: originalDriveFileId,
+        uploadStatus: 'SYNCED',
+      },
     });
 
     return NextResponse.json({ success: true, photoId: photo.id, originalUrl: newOriginalUrl });

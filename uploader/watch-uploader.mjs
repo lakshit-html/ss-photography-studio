@@ -1,14 +1,11 @@
 /**
- * SS PHOTOGRAPHY — NIKON D750 TETHERED FOLDER WATCHER & AUTO-UPLOADER (ESM)
+ * VOWLENS STUDIO — CAMERA TETHERED FOLDER WATCHER & AUTO-UPLOADER (ESM)
  *
- * Architecture:
- * - Instant Live Publish (~4s per DSLR photo): Sends crisp 2048px HD JPEG (< 1 MB) first
- *   so photos + AI Face Scan appear on the live website within seconds.
- * - Background Master Sync: Uploads full untouched 6048x4024 Nikon Originals (9-25 MB+)
- *   directly to Google Drive in resilient 2 MB resumable chunks (never hits Vercel 4.5 MB cap
- *   or venue Wi-Fi timeouts), then seamlessly upgrades the photo's originalUrl via PATCH /api/photos.
- * - Auto-Delete Sync + Startup & Periodic Reconciliation.
- * - Single-Instance PID Lock + IPv4-first DNS + Persistent Disk Queues.
+ * Security & Reliability:
+ * - Requires explicit CAMERA_INGEST_API_KEY (or --key), never falls back to public placeholder keys
+ * - Scopes reconciliation strictly to the active eventId (prevents cross-event deletions)
+ * - Streams DSLR originals directly to studio Google Drive in 2 MiB resumable chunks
+ * - Chokidar polling + 1.5s awaitWriteFinish stability guard for Windows DSLR tethering
  */
 
 import fs from 'fs';
@@ -20,18 +17,22 @@ import sharp from 'sharp';
 
 dns.setDefaultResultOrder('ipv4first');
 
-const QUEUE_FILE = path.resolve(process.cwd(), 'uploader/uploader-queue.json');
-const MASTER_QUEUE_FILE = path.resolve(process.cwd(), 'uploader/master-queue.json');
-const HASHES_FILE = path.resolve(process.cwd(), 'uploader/uploaded-hashes.json');
-const CONFIG_FILE = path.resolve(process.cwd(), 'uploader/active-event.json');
-const PID_FILE = path.resolve(process.cwd(), 'uploader/uploader.pid');
-const LOG_FILE = path.resolve(process.cwd(), 'uploader/uploader-service.log');
-const DEFAULT_LIVE_URL = 'https://ss-photography-studio.vercel.app';
+const DATA_DIR = process.env.VOWLENS_DATA_DIR
+  ? path.join(path.resolve(process.env.VOWLENS_DATA_DIR), 'uploader')
+  : path.resolve(process.cwd(), 'uploader');
+
+const QUEUE_FILE = path.join(DATA_DIR, 'uploader-queue.json');
+const MASTER_QUEUE_FILE = path.join(DATA_DIR, 'master-queue.json');
+const HASHES_FILE = path.join(DATA_DIR, 'uploaded-hashes.json');
+const CONFIG_FILE = path.join(DATA_DIR, 'active-event.json');
+const PID_FILE = path.join(DATA_DIR, 'uploader.pid');
+const LOG_FILE = path.join(DATA_DIR, 'uploader-service.log');
 const DIRECT_UPLOAD_THRESHOLD_BYTES = 3.2 * 1024 * 1024;
-const DRIVE_CHUNK_SIZE = 2 * 1024 * 1024; // Exact multiple of 256 KiB required by Google Drive
+const DRIVE_CHUNK_SIZE = 2 * 1024 * 1024; // Exact multiple of 256 KiB
 
 function appendLogFile(line) {
   try {
+    fs.mkdirSync(path.dirname(LOG_FILE), { recursive: true });
     if (fs.existsSync(LOG_FILE)) {
       const st = fs.statSync(LOG_FILE);
       if (st.size > 2 * 1024 * 1024) {
@@ -44,30 +45,17 @@ function appendLogFile(line) {
 
 function acquireSingleInstanceLock() {
   try {
-    const dir = path.dirname(PID_FILE);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-
+    fs.mkdirSync(path.dirname(PID_FILE), { recursive: true });
     if (fs.existsSync(PID_FILE)) {
       const oldPid = parseInt(fs.readFileSync(PID_FILE, 'utf8').trim(), 10);
       if (oldPid && oldPid !== process.pid) {
         try {
           process.kill(oldPid, 0);
-          console.log(`[INSTANCE] Replacing older uploader process (PID ${oldPid})...`);
           process.kill(oldPid, 'SIGTERM');
-          const waitUntil = Date.now() + 800;
-          while (Date.now() < waitUntil) {
-            try {
-              process.kill(oldPid, 0);
-            } catch {
-              break;
-            }
-          }
         } catch {}
       }
     }
-
     fs.writeFileSync(PID_FILE, String(process.pid), 'utf8');
-
     const cleanupPid = () => {
       try {
         if (fs.existsSync(PID_FILE) && fs.readFileSync(PID_FILE, 'utf8').trim() === String(process.pid)) {
@@ -133,21 +121,17 @@ async function uploadBufferInChunksToDrive(uploadUrl, fileBuffer) {
     );
 
     if (res.status === 308) {
-      // Chunk accepted; Google Drive indicates next byte via Range header if needed
       offset = end;
       continue;
     }
-
     if (res.ok) {
-      const data = await res.json();
-      return data; // Completed on final chunk
+      return await res.json();
     }
-
     const errText = await res.text().catch(() => '');
     throw new Error(`Drive chunk failed (${contentRange}): HTTP ${res.status} ${errText}`);
   }
 
-  throw new Error('Drive resumable upload finished loop without Drive file metadata');
+  throw new Error('Drive resumable upload finished without file metadata');
 }
 
 function collectFilesRecursive(dir, maxDepth = 2, currentDepth = 0, out = []) {
@@ -165,22 +149,51 @@ function collectFilesRecursive(dir, maxDepth = 2, currentDepth = 0, out = []) {
   return out;
 }
 
+function resolveLocalRuntimeKey() {
+  try {
+    const base = process.env.VOWLENS_DATA_DIR
+      ? path.resolve(process.env.VOWLENS_DATA_DIR)
+      : path.join(process.cwd(), '.vowlens');
+    const p = path.join(base, 'runtime-secrets.json');
+    if (fs.existsSync(p)) {
+      const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (data.ingestKey) return data.ingestKey;
+    }
+  } catch {}
+  return '';
+}
+
+function isLocalUrl(urlStr) {
+  try {
+    const u = new URL(urlStr);
+    return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
+
 function parseArgs() {
   const args = process.argv.slice(2);
-  let watchFolder = process.env.CAMERA_MONITORED_DIR || 'C:/Users/Suresh/Desktop/FaceReco/tether_inbox';
+  let watchFolder = process.env.CAMERA_MONITORED_DIR || path.resolve(process.cwd(), 'tether_inbox');
   let eventId = process.env.CAMERA_DEFAULT_EVENT_ID || '';
-  let serverUrl = process.env.CAMERA_SERVER_URL || DEFAULT_LIVE_URL;
-  let apiKey = process.env.CAMERA_INGEST_API_KEY || 'ss_cam_ingest_key_wedding_2026';
+  let serverUrl = process.env.CAMERA_SERVER_URL || 'http://127.0.0.1:3000';
+  let apiKey = (process.env.CAMERA_INGEST_API_KEY || '').trim() || resolveLocalRuntimeKey();
 
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--folder' && args[i + 1]) watchFolder = args[++i];
     if (args[i] === '--event' && args[i + 1]) eventId = args[++i];
     if (args[i] === '--server' && args[i + 1]) serverUrl = args[++i];
-    if (args[i] === '--local') serverUrl = 'http://localhost:3000';
+    if (args[i] === '--local') serverUrl = 'http://127.0.0.1:3000';
     if (args[i] === '--key' && args[i + 1]) apiKey = args[++i];
   }
 
   serverUrl = serverUrl.replace(/\/$/, '');
+  if (!serverUrl.startsWith('https://') && !isLocalUrl(serverUrl)) {
+    throw new Error('Remote serverUrl must use https:// to protect your studio camera ingest key.');
+  }
+  if (!apiKey) {
+    throw new Error('CAMERA_INGEST_API_KEY (or --key) is required.');
+  }
 
   if (!eventId && fs.existsSync(CONFIG_FILE)) {
     try {
@@ -192,7 +205,7 @@ function parseArgs() {
   return { watchFolder, eventId, serverUrl, apiKey };
 }
 
-class NikonCameraUploader {
+class VowLensCameraUploader {
   constructor(config) {
     this.config = config;
     this.queue = [];
@@ -240,8 +253,7 @@ class NikonCameraUploader {
 
   saveQueueToDisk() {
     try {
-      const dir = path.dirname(QUEUE_FILE);
-      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      fs.mkdirSync(path.dirname(QUEUE_FILE), { recursive: true });
       fs.writeFileSync(QUEUE_FILE, JSON.stringify(this.queue, null, 2), 'utf8');
     } catch {}
   }
@@ -259,6 +271,7 @@ class NikonCameraUploader {
 
   saveMasterQueueToDisk() {
     try {
+      fs.mkdirSync(path.dirname(MASTER_QUEUE_FILE), { recursive: true });
       fs.writeFileSync(MASTER_QUEUE_FILE, JSON.stringify(this.masterQueue, null, 2), 'utf8');
     } catch {}
   }
@@ -278,6 +291,7 @@ class NikonCameraUploader {
 
   saveHashesToDisk() {
     try {
+      fs.mkdirSync(path.dirname(HASHES_FILE), { recursive: true });
       const obj = Object.fromEntries(Array.from(this.uploadedHashes.entries()).slice(-5000));
       fs.writeFileSync(HASHES_FILE, JSON.stringify(obj, null, 2), 'utf8');
     } catch {}
@@ -296,7 +310,12 @@ class NikonCameraUploader {
 
   async resolveActiveEvent() {
     try {
-      const res = await robustFetch(`${this.config.serverUrl}/api/uploader/active-event`, {}, 2, 10000);
+      const res = await robustFetch(
+        `${this.config.serverUrl}/api/uploader/active-event`,
+        { headers: { 'x-camera-ingest-key': this.config.apiKey } },
+        2,
+        10000
+      );
       if (res.ok) {
         const data = await res.json();
         const resolvedId = data.eventId || data.activeEventId || '';
@@ -348,11 +367,11 @@ class NikonCameraUploader {
     const banner = [
       '',
       '======================================================',
-      '   SS PHOTOGRAPHY — NIKON D750 LIVE INGEST DAEMON',
+      '     VOWLENS STUDIO — CAMERA TETHER INGEST DAEMON     ',
       '======================================================',
       `[CONFIG] Monitored Folder : ${this.config.watchFolder}`,
-      `[CONFIG] Active Wedding   : ${this.activeEventTitle}`,
-      `[CONFIG] Cloud Website    : ${this.config.serverUrl}`,
+      `[CONFIG] Active Event     : ${this.activeEventTitle}`,
+      `[CONFIG] Server Endpoint  : ${this.config.serverUrl}`,
       `[CONFIG] Persistent Queue : ${QUEUE_FILE}`,
       '------------------------------------------------------',
     ].join('\n');
@@ -360,12 +379,7 @@ class NikonCameraUploader {
     appendLogFile(banner);
 
     if (!fs.existsSync(this.config.watchFolder)) {
-      try {
-        fs.mkdirSync(this.config.watchFolder, { recursive: true });
-      } catch {
-        this.config.watchFolder = path.join(process.cwd(), 'tether_inbox');
-        fs.mkdirSync(this.config.watchFolder, { recursive: true });
-      }
+      fs.mkdirSync(this.config.watchFolder, { recursive: true });
     }
 
     setInterval(() => this.sendHeartbeat(), 5000);
@@ -393,8 +407,7 @@ class NikonCameraUploader {
         console.warn('[WATCHER NOTICE]', err.message || err);
       })
       .on('ready', async () => {
-        this.log('Camera Watcher active! Ready for incoming Nikon D750 captures.');
-        this.log(`Save shots to: ${this.config.watchFolder}`);
+        this.log('Camera Watcher active! Ready for incoming camera captures.');
         await this.reconcileLocalFolderWithServer();
         if (this.queue.length > 0) this.processQueue();
         if (this.masterQueue.length > 0) this.processMasterQueue();
@@ -403,10 +416,15 @@ class NikonCameraUploader {
 
   async reconcileLocalFolderWithServer() {
     try {
-      if (!fs.existsSync(this.config.watchFolder)) return;
+      if (!this.config.eventId || !fs.existsSync(this.config.watchFolder)) return;
       const localFiles = new Set(collectFilesRecursive(this.config.watchFolder, 2));
 
-      const res = await robustFetch(`${this.config.serverUrl}/api/photos?limit=500`, {}, 2, 15000);
+      const res = await robustFetch(
+        `${this.config.serverUrl}/api/photos?eventId=${encodeURIComponent(this.config.eventId)}&limit=100`,
+        { headers: { 'x-camera-ingest-key': this.config.apiKey } },
+        2,
+        15000
+      );
       if (!res.ok) return;
       const data = await res.json();
       const serverPhotos = data.photos || [];
@@ -414,9 +432,8 @@ class NikonCameraUploader {
       let prunedCount = 0;
       for (const photo of serverPhotos) {
         if (photo.source !== 'CAMERA_TETHER') continue;
-
         if (!localFiles.has(photo.filename)) {
-          this.log(`[SYNC AUDIT] Removing stale web photo (deleted locally): ${photo.filename}`);
+          this.log(`[SYNC AUDIT] Removing deleted tether photo from event: ${photo.filename}`);
           const delRes = await robustFetch(
             `${this.config.serverUrl}/api/photos`,
             {
@@ -425,7 +442,7 @@ class NikonCameraUploader {
                 'Content-Type': 'application/json',
                 'x-camera-ingest-key': this.config.apiKey,
               },
-              body: JSON.stringify({ id: photo.id, filename: photo.filename }),
+              body: JSON.stringify({ id: photo.id, eventId: this.config.eventId }),
             },
             2,
             15000
@@ -438,14 +455,14 @@ class NikonCameraUploader {
       }
 
       if (prunedCount > 0) {
-        this.log(`✔ [SYNC AUDIT COMPLETE] Removed ${prunedCount} deleted photo(s) from live website.`);
+        this.log(`[SYNC AUDIT] Removed ${prunedCount} deleted tether photo(s).`);
       }
     } catch {}
   }
 
   async handleDeletedFile(filePath) {
     const ext = path.extname(filePath).toLowerCase();
-    if (!['.jpg', '.jpeg', '.png', '.nef', '.webp'].includes(ext)) return;
+    if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return;
 
     const filename = path.basename(filePath);
     this.removeHashByFilename(filename);
@@ -454,11 +471,8 @@ class NikonCameraUploader {
     this.queue = this.queue.filter((q) => q.filePath !== filePath && q.filename !== filename);
     if (this.queue.length !== origQueueLen) this.saveQueueToDisk();
 
-    const origMasterLen = this.masterQueue.length;
-    this.masterQueue = this.masterQueue.filter((m) => m.filePath !== filePath && m.filename !== filename);
-    if (this.masterQueue.length !== origMasterLen) this.saveMasterQueueToDisk();
-
-    this.log(`[LOCAL DELETION DETECTED] ${filename} removed from tether inbox. Removing from website...`);
+    if (!this.config.eventId) return;
+    this.log(`[LOCAL DELETION DETECTED] ${filename} removed from tether inbox.`);
 
     try {
       const response = await robustFetch(`${this.config.serverUrl}/api/photos`, {
@@ -472,23 +486,17 @@ class NikonCameraUploader {
           eventId: this.config.eventId,
         }),
       });
-
       if (response.ok) {
-        this.log(`🗑 [AUTO-REMOVED] ${filename} deleted from live website and Google Drive.`);
-      } else if (response.status === 404) {
-        this.log(`[DELETE SYNC] ${filename} already removed from website.`);
-      } else {
-        const errData = await response.json().catch(() => ({}));
-        this.log(`[DELETE WARNING] Could not remove ${filename}: ${errData.error || response.statusText}`);
+        this.log(`[AUTO-REMOVED] ${filename} removed from event gallery.`);
       }
     } catch (delErr) {
-      this.log(`[DELETE ERROR] Network issue deleting ${filename}: ${delErr.message}`);
+      this.log(`[DELETE ERROR] ${filename}: ${delErr.message}`);
     }
   }
 
   async handleNewFile(filePath) {
     const ext = path.extname(filePath).toLowerCase();
-    if (!['.jpg', '.jpeg', '.png', '.nef', '.webp'].includes(ext)) return;
+    if (!['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) return;
 
     const filename = path.basename(filePath);
     if (this.queue.some((q) => q.filePath === filePath)) return;
@@ -529,7 +537,6 @@ class NikonCameraUploader {
     while (this.queue.length > 0) {
       const item = this.queue[0];
       if (!item) break;
-
       try {
         const success = await this.uploadQueueItem(item);
         if (success) {
@@ -554,10 +561,7 @@ class NikonCameraUploader {
   }
 
   async uploadQueueItem(item) {
-    if (!fs.existsSync(item.filePath)) {
-      this.log(`[SKIP] File deleted before ingest: ${item.filename}`);
-      return true;
-    }
+    if (!fs.existsSync(item.filePath)) return true;
 
     let fileBuffer;
     for (let attempts = 0; attempts < 5; attempts++) {
@@ -572,7 +576,6 @@ class NikonCameraUploader {
         }
       }
     }
-
     if (!fileBuffer) return false;
 
     const hash = crypto.createHash('sha256').update(fileBuffer).digest('hex');
@@ -580,7 +583,6 @@ class NikonCameraUploader {
 
     if (this.uploadedHashes.has(hash)) {
       this.stats.duplicates++;
-      this.log(`[SKIP DUPLICATE] ${item.filename} already synced to website.`);
       return true;
     }
 
@@ -598,8 +600,6 @@ class NikonCameraUploader {
         const meta = await rotated.metadata();
         originalWidth = meta.width || 0;
         originalHeight = meta.height || 0;
-
-        // Crisp 2048px web master (< 1 MB) for instant live website publish + YuNet AI Scan
         uploadBuffer = await rotated
           .resize({ width: 2048, height: 2048, fit: 'inside', withoutEnlargement: true })
           .jpeg({ quality: 86, mozjpeg: true })
@@ -611,7 +611,7 @@ class NikonCameraUploader {
       formData.append('file', blob, item.filename);
       if (this.config.eventId) formData.append('eventId', this.config.eventId);
       formData.append('source', 'CAMERA_TETHER');
-      formData.append('sourceDevice', 'Nikon D750');
+      formData.append('sourceDevice', 'Camera Tether');
       formData.append('originalFilename', item.filename);
       formData.append('originalSha256', hash);
       formData.append('originalFileSize', String(fileBuffer.length));
@@ -635,16 +635,12 @@ class NikonCameraUploader {
 
       if (data.duplicate) {
         this.stats.duplicates++;
-        this.log(`[DUPLICATE SKIPPED] ${item.filename} already on website.`);
       } else {
         this.stats.uploaded++;
         this.stats.lastUploadedFile = item.filename;
         this.stats.lastUploadedAt = new Date().toISOString();
-        this.log(
-          `✔ [LIVE ON WEB] ${item.filename} (${(fileBuffer.length / 1048576).toFixed(2)} MB) synced! (Faces: ${data.photo?.faceCount ?? 0})`
-        );
+        this.log(`[INDEXED] ${item.filename} (Faces: ${data.photo?.faceCount ?? 0})`);
 
-        // Queue untouched full-res original master upload to Google Drive in resilient 2 MB chunks
         if (isLargeMaster && data.photo?.id) {
           this.masterQueue.push({
             photoId: data.photo.id,
@@ -657,14 +653,12 @@ class NikonCameraUploader {
           this.processMasterQueue();
         }
       }
-
       return true;
     } catch (err) {
       item.status = 'RETRY';
       item.lastError = err.message;
       this.stats.failed++;
-      const causeMsg = err.cause?.code ? ` (${err.cause.code})` : '';
-      this.log(`✖ [UPLOAD FAILED] ${item.filename} (Attempt ${item.attempts}): ${err.message}${causeMsg}`);
+      this.log(`[UPLOAD FAILED] ${item.filename}: ${err.message}`);
       return false;
     }
   }
@@ -676,7 +670,6 @@ class NikonCameraUploader {
     while (this.masterQueue.length > 0) {
       const m = this.masterQueue[0];
       if (!m) break;
-
       if (!fs.existsSync(m.filePath)) {
         this.masterQueue.shift();
         this.saveMasterQueueToDisk();
@@ -699,19 +692,12 @@ class NikonCameraUploader {
             skipDuplicateCheck: true,
           }),
         });
-
-        if (!sessionRes.ok) {
-          throw new Error(`Session init HTTP ${sessionRes.status}`);
-        }
+        if (!sessionRes.ok) throw new Error(`Session init HTTP ${sessionRes.status}`);
 
         const session = await sessionRes.json();
         if (session.gdriveConfigured && session.uploadUrl) {
-          this.log(
-            `[MASTER SYNC] Uploading full ${(rawBuf.length / 1048576).toFixed(2)} MB master ${m.filename} (2 MB chunks)...`
-          );
           const driveFile = await uploadBufferInChunksToDrive(session.uploadUrl, rawBuf);
-
-          const patchRes = await robustFetch(`${this.config.serverUrl}/api/photos`, {
+          await robustFetch(`${this.config.serverUrl}/api/photos`, {
             method: 'PATCH',
             headers: {
               'Content-Type': 'application/json',
@@ -723,18 +709,13 @@ class NikonCameraUploader {
               originalSafeFilename: session.safeFilename,
             }),
           });
-
-          if (patchRes.ok) {
-            this.log(
-              `★ [MASTER ARCHIVED] Full ${(rawBuf.length / 1048576).toFixed(2)} MB Nikon original ${m.filename} live on Google Drive!`
-            );
-          }
+          this.log(`[DRIVE ARCHIVED] ${m.filename} (${(rawBuf.length / 1048576).toFixed(2)} MB)`);
         }
 
         this.masterQueue.shift();
         this.saveMasterQueueToDisk();
       } catch (err) {
-        this.log(`[MASTER RETRY LATER] ${m.filename}: ${err.message}`);
+        this.log(`[MASTER RETRY] ${m.filename}: ${err.message}`);
         await new Promise((r) => setTimeout(r, 8000));
         break;
       }
@@ -748,7 +729,6 @@ class NikonCameraUploader {
 }
 
 acquireSingleInstanceLock();
-
 const config = parseArgs();
-const uploader = new NikonCameraUploader(config);
+const uploader = new VowLensCameraUploader(config);
 uploader.start();

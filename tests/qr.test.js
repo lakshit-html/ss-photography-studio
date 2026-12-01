@@ -1,27 +1,32 @@
-import test from 'node:test';
-import assert from 'node:assert';
-import { QRCodeService } from '../src/lib/qr.ts';
+const assert = require('assert');
+const { QRCodeService } = require('../src/lib/qr.ts');
 
-test('QR Code Service: generateDataUrl produces valid base64 PNG', async () => {
-  const dataUrl = await QRCodeService.generateDataUrl('https://ssphotography.com/event/test-wedding');
-  assert.ok(dataUrl.startsWith('data:image/png;base64,'));
-});
+async function testQR() {
+  console.log('Testing QRCodeService (VowLens branding & XML escaping)...');
+  const testUrl = 'https://vowlens.app/event/sample-wedding';
 
-test('QR Code Service: generateSvg produces valid SVG markup', async () => {
-  const svg = await QRCodeService.generateSvg('https://ssphotography.com/event/test-wedding');
-  assert.ok(svg.includes('<svg'));
-  assert.ok(svg.includes('</svg>'));
-});
+  const dataUrl = await QRCodeService.generateDataUrl(testUrl);
+  assert(dataUrl.startsWith('data:image/png;base64,'), 'Data URL should be valid base64 PNG');
 
-test('QR Code Service: generatePrintablePosterSvg includes event details', async () => {
+  const svg = await QRCodeService.generateSvg(testUrl);
+  assert(svg.includes('<svg') && svg.includes('</svg>'), 'SVG output should be valid SVG');
+
   const poster = await QRCodeService.generatePrintablePosterSvg(
-    'Royal Udaipur Nuptials',
-    'December 18, 2026',
-    'Oberoi Udaivilas',
-    'https://ssphotography.com/event/royal-udaipur'
+    'Ananya & Vikram <Wedding>',
+    'November 15, 2026',
+    'Udaipur & Jaipur',
+    testUrl,
+    { studioName: 'Lumiere Studio', theme: 'ivory' }
   );
-  assert.ok(poster.includes('SS PHOTOGRAPHY'));
-  assert.ok(poster.includes('ROYAL UDAIPUR NUPTIALS'));
-  assert.ok(poster.includes('December 18, 2026'));
-  assert.ok(poster.includes('OBEROI UDAIVILAS'));
+  assert(poster.includes('<svg') && poster.includes('VOWLENS'), 'Poster should include VOWLENS branding');
+  assert(!poster.includes('SS PHOTOGRAPHY'), 'Poster must not contain legacy SS PHOTOGRAPHY branding');
+  assert(poster.includes('Ananya &amp; Vikram &lt;Wedding&gt;'), 'Poster must XML-escape event titles');
+  assert(poster.includes('Lumiere Studio'), 'Poster should render studio name');
+
+  console.log('✅ QRCodeService tests passed');
+}
+
+testQR().catch((err) => {
+  console.error('❌ QRCodeService test failed:', err);
+  process.exit(1);
 });

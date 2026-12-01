@@ -8,10 +8,100 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Studio {
+  id                  String   @id @default(cuid())
+  name                String
+  slug                String   @unique
+  ownerName           String?
+  email               String
+  phone               String?
+  location            String?
+  logoUrl             String?
+  ingestApiKeyHash    String?
+  onboardingCompleted Boolean  @default(false)
+  onboardingStep      Int      @default(1)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+}
+
+model License {
+  id            String    @id @default(cuid())
+  studioId      String
+  licenseKey    String    @unique
+  licenseType   String    @default("TRIAL") // TRIAL, STANDARD, LIFETIME, REVOKED
+  status        String    @default("ACTIVE") // ACTIVE, EXPIRED, REVOKED, UNACTIVATED
+  issuedToEmail String?
+  maxVersion    String    @default("1.x")
+  signature     String
+  expiresAt     DateTime?
+  graceUntil    DateTime?
+  activatedAt   DateTime  @default(now())
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@index([studioId])
+}
+
+model GoogleDriveConnection {
+  id                     String    @id @default(cuid())
+  studioId               String    @unique
+  accountEmail           String?
+  accountName            String?
+  rootFolderId           String?
+  encryptedRefreshToken  String?
+  encryptedClientSecret  String?
+  clientId               String?
+  scope                  String    @default("https://www.googleapis.com/auth/drive.file")
+  status                 String    @default("DISCONNECTED") // CONNECTED, DISCONNECTED, ERROR
+  storageQuotaTotalBytes BigInt?
+  storageQuotaUsedBytes  BigInt?
+  lastCheckedAt          DateTime?
+  lastError              String?
+  createdAt              DateTime  @default(now())
+  updatedAt              DateTime  @updatedAt
+}
+
+model StorageConfiguration {
+  id                   String   @id @default(cuid())
+  studioId             String   @unique
+  provider             String   @default("gdrive") // gdrive, local
+  localOriginalsDir    String?
+  localPreviewsDir     String?
+  folderTemplate       String   @default("VowLens/{studio}/Events/{event}")
+  preserveExif         Boolean  @default(true)
+  previewMaxWidth      Int      @default(1920)
+  thumbnailWidth       Int      @default(600)
+  uploadOriginalsDrive Boolean  @default(true)
+  uploadPreviewsDrive  Boolean  @default(true)
+  updatedAt            DateTime @updatedAt
+}
+
+model StudioSettings {
+  id                     String   @id @default(cuid())
+  studioId               String   @unique
+  cameraWatchDir         String?
+  cameraAutoStart        Boolean  @default(false)
+  fileStabilityMs        Int      @default(1500)
+  supportedExtensions    String   @default(".jpg,.jpeg,.png,.webp")
+  defaultEventId         String?
+  faceMatchThreshold     Float    @default(0.42)
+  maxConcurrentJobs      Int      @default(1)
+  notifyOnUploadError    Boolean  @default(true)
+  notifyOnProcessError   Boolean  @default(true)
+  notifyOnDriveError     Boolean  @default(true)
+  notifyOnCompletion     Boolean  @default(true)
+  backupDir              String?
+  autoBackupEnabled      Boolean  @default(true)
+  language               String   @default("en")
+  updatedAt              DateTime @updatedAt
+}
+
 model Event {
   id                      String         @id @default(cuid())
+  studioId                String?        @default("studio_default")
   title                   String
   slug                    String         @unique
+  eventType               String         @default("WEDDING") // WEDDING, RECEPTION, ENGAGEMENT, MEHENDI, HALDI, SANGEET, BIRTHDAY, CORPORATE, OTHER
   brideName               String?
   groomName               String?
   eventDate               DateTime
@@ -20,9 +110,12 @@ model Event {
   description             String?
   isPublic                Boolean        @default(true)
   password                String?
-  status                  String         @default("ACTIVE") // ACTIVE, DRAFT, ARCHIVED
+  status                  String         @default("ACTIVE") // SETUP, IMPORTING, PROCESSING, ACTIVE, COMPLETED, ARCHIVED
   allowGuestDownloads     Boolean        @default(true)
   downloadWatermarkedOnly Boolean        @default(false)
+  guestAccessPaused       Boolean        @default(false)
+  expiresAt               DateTime?
+  driveFolderId           String?
   maxStorageMB            Int            @default(10000)
   usedStorageBytes        BigInt         @default(0)
   qrCodeDataUrl           String?
@@ -30,36 +123,66 @@ model Event {
   updatedAt               DateTime       @updatedAt
   photos                  Photo[]
   ingestionLogs           IngestionLog[]
+  guestAccess             GuestAccessConfiguration?
+
+  @@index([studioId])
+}
+
+model GuestAccessConfiguration {
+  id                     String    @id @default(cuid())
+  eventId                String    @unique
+  event                  Event     @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  studioId               String    @default("studio_default")
+  privacyMode            String    @default("SEARCH_ONLY") // SEARCH_ONLY, EVENT_GALLERY
+  allowMatchDownloads    Boolean   @default(true)
+  allowOriginalDownloads Boolean   @default(true)
+  allowEventWideBrowse   Boolean   @default(false)
+  requirePrivacyConsent  Boolean   @default(true)
+  maxSearchesPerHour     Int       @default(30)
+  expiresAt              DateTime?
+  accessPaused           Boolean   @default(false)
+  updatedAt              DateTime  @updatedAt
+
+  @@index([studioId])
 }
 
 model Photo {
-  id           String          @id @default(cuid())
-  eventId      String
-  event        Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  originalUrl  String
-  previewUrl   String
-  thumbnailUrl String
-  filename     String
-  fileSize     Int
-  width        Int?
-  height       Int?
-  format       String?
-  sha256       String
-  faceCount    Int             @default(0)
-  source       String          @default("MANUAL") // CAMERA_TETHER, MANUAL, WATCHER
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
-  faces        FaceEmbedding[]
+  id                   String          @id @default(cuid())
+  studioId             String?         @default("studio_default")
+  eventId              String
+  event                Event           @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  originalUrl          String
+  previewUrl           String
+  thumbnailUrl         String
+  driveOriginalFileId  String?
+  drivePreviewFileId   String?
+  driveThumbnailFileId String?
+  uploadStatus         String          @default("SYNCED") // PENDING, UPLOADING, SYNCED, LOCAL_ONLY, FAILED
+  indexVersion         Int             @default(1)
+  filename             String
+  fileSize             Int
+  width                Int?
+  height               Int?
+  format               String?
+  sha256               String
+  faceCount            Int             @default(0)
+  source               String          @default("MANUAL") // CAMERA_TETHER, MANUAL, WATCHER
+  createdAt            DateTime        @default(now())
+  updatedAt            DateTime        @updatedAt
+  faces                FaceEmbedding[]
 
   @@index([eventId])
+  @@index([studioId])
   @@index([sha256])
 }
 
 model FaceEmbedding {
   id             String   @id @default(cuid())
+  studioId       String?  @default("studio_default")
   photoId        String
   photo          Photo    @relation(fields: [photoId], references: [id], onDelete: Cascade)
   eventId        String
+  indexVersion   Int      @default(1)
   boundingBox    String   // JSON string: { "x": 0.1, "y": 0.2, "width": 0.15, "height": 0.15 }
   embedding      String   // JSON array string: "[0.12, -0.45, ... 128 floats]"
   externalFaceId String?
@@ -68,10 +191,55 @@ model FaceEmbedding {
 
   @@index([eventId])
   @@index([photoId])
+  @@index([studioId])
+}
+
+model ProcessingJob {
+  id           String    @id @default(cuid())
+  studioId     String
+  eventId      String
+  filename     String
+  sourcePath   String?
+  fileSize     Int       @default(0)
+  sha256       String?
+  stage        String    @default("QUEUED") // QUEUED, VALIDATING, PREPROCESSING, DETECTING_FACES, UPLOADING, COMPLETED, FAILED, PAUSED, CANCELLED
+  status       String    @default("PENDING") // PENDING, PROCESSING, COMPLETED, FAILED, PAUSED, CANCELLED
+  progressPct  Int       @default(0)
+  attempts     Int       @default(0)
+  errorMessage String?
+  startedAt    DateTime?
+  completedAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  @@index([studioId, status])
+  @@index([eventId])
+}
+
+model UploadJob {
+  id            String   @id @default(cuid())
+  studioId      String
+  eventId       String
+  photoId       String?
+  filename      String
+  targetType    String   @default("ORIGINAL") // ORIGINAL, PREVIEW, THUMBNAIL
+  fileSize      Int      @default(0)
+  bytesUploaded Int      @default(0)
+  status        String   @default("PENDING") // PENDING, UPLOADING, COMPLETED, FAILED, PAUSED, CANCELLED
+  driveFileId   String?
+  attempts      Int      @default(0)
+  errorMessage  String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([studioId, status])
+  @@index([eventId])
 }
 
 model WatermarkSettings {
   id                    String   @id @default("default")
+  studioId              String?  @default("studio_default")
+  studioName            String   @default("VowLens Studio")
   logoUrl               String?
   opacity               Float    @default(0.7)
   sizePercentage        Int      @default(15) // percentage of image width
@@ -79,26 +247,48 @@ model WatermarkSettings {
   applyToAll            Boolean  @default(true)
   allowOriginalDownload Boolean  @default(true)
   updatedAt             DateTime @updatedAt
+
+  @@index([studioId])
 }
 
 model IngestionLog {
   id           String   @id @default(cuid())
+  studioId     String?  @default("studio_default")
   eventId      String
   event        Event    @relation(fields: [eventId], references: [id], onDelete: Cascade)
   filename     String
   fileSize     Int
   status       String   // SUCCESS, DUPLICATE, FAILED
   errorMessage String?
-  sourceDevice String   @default("Nikon D750")
+  sourceDevice String   @default("Camera")
   createdAt    DateTime @default(now())
 
   @@index([eventId])
+  @@index([studioId])
 }
 
 model AdminUser {
   id           String   @id @default("admin_1")
+  studioId     String?  @default("studio_default")
   email        String   @unique
   passwordHash String
-  name         String   @default("SS Photography Studio")
+  name         String   @default("VowLens Studio")
+  role         String   @default("OWNER") // OWNER, ADMIN, EDITOR
   createdAt    DateTime @default(now())
+
+  @@index([studioId])
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  studioId   String
+  actorEmail String?
+  action     String
+  entityType String?
+  entityId   String?
+  details    String?
+  ipAddress  String?
+  createdAt  DateTime @default(now())
+
+  @@index([studioId, createdAt])
 }

@@ -1,16 +1,14 @@
 /**
- * SS PHOTOGRAPHY — FIREBASE & FIRESTORE CLOUD BACKEND SERVICE
+ * VOWLENS — FIREBASE & FIRESTORE CLOUD SYNC SERVICE (OPTIONAL / FREE-TIER AWARE)
  *
- * Production Features:
- * - Lazy initialization with graceful fallback (runs locally without crashing when offline)
- * - Event-Isolated Firestore Document Collections
- * - Granular Security: Raw face vectors strictly restricted from client-side direct access
- * - High-Efficiency Chunked Embeddings for free-tier optimization (50k daily free reads)
- * - Dual-Database Abstraction: Supports Prisma (SQLite) & Firestore seamlessly
+ * - Lazy initialization with graceful offline fallback
+ * - Multi-studio and event isolated Firestore collections
+ * - Biometric privacy: Face embeddings restricted strictly to server/admin rules
  */
 
 export interface FirestoreEvent {
   id: string;
+  studioId: string;
   title: string;
   slug: string;
   brideName?: string | null;
@@ -19,39 +17,13 @@ export interface FirestoreEvent {
   location?: string | null;
   coverPhoto?: string | null;
   status: string;
+  isPublic: boolean;
   allowGuestDownloads: boolean;
   downloadWatermarkedOnly: boolean;
   maxStorageMB: number;
   qrCodeDataUrl?: string | null;
   createdAt: string;
   photoCount?: number;
-}
-
-export interface FirestorePhoto {
-  id: string;
-  eventId: string;
-  filename: string;
-  fileSize: number;
-  width?: number | null;
-  height?: number | null;
-  format?: string | null;
-  sha256: string;
-  originalUrl: string;
-  previewUrl: string;
-  thumbnailUrl: string;
-  faceCount: number;
-  source: string;
-  createdAt: string;
-}
-
-export interface FirestoreFace {
-  id: string;
-  photoId: string;
-  eventId: string;
-  boundingBox: Record<string, any>;
-  embedding: number[];
-  confidence: number;
-  createdAt?: string;
 }
 
 let firebaseAdminModule: any = null;
@@ -78,13 +50,11 @@ export function getFirebaseAdmin(): { app: any; db: any; auth: any } {
   try {
     if (!firebaseAdminModule) {
       try {
-        // Dynamic optional loading for cloud deployments (Firebase/Cloud Run)
         const appMod = require('firebase-admin/app');
         const fsMod = require('firebase-admin/firestore');
         const authMod = require('firebase-admin/auth');
         firebaseAdminModule = { appMod, fsMod, authMod };
-      } catch (loadErr: any) {
-        console.warn('[Firebase] firebase-admin package not installed locally, skipping live Firestore writes.');
+      } catch {
         return { app: null, db: null, auth: null };
       }
     }
@@ -98,11 +68,7 @@ export function getFirebaseAdmin(): { app: any; db: any; auth: any } {
 
       if (clientEmail && privateKey) {
         firebaseApp = appMod.initializeApp({
-          credential: appMod.cert({
-            projectId,
-            clientEmail,
-            privateKey,
-          }),
+          credential: appMod.cert({ projectId, clientEmail, privateKey }),
         });
       } else {
         firebaseApp = appMod.initializeApp({ projectId });
@@ -116,30 +82,30 @@ export function getFirebaseAdmin(): { app: any; db: any; auth: any } {
 
     return { app: firebaseApp, db: firestoreDb, auth: firebaseAuth };
   } catch (err: any) {
-    console.warn('[Firebase] Firebase Admin initialization error:', err.message);
+    console.warn('[Firebase] Initialization notice:', err.message);
     return { app: null, db: null, auth: null };
   }
 }
 
-/**
- * High-Level Firestore Service for SS Photography
- */
 export class FirestoreService {
   public static getDb(): any {
     return getFirebaseAdmin().db;
   }
 
-  /**
-   * Syncs an Event to Firestore
-   */
   public static async syncEvent(eventData: Record<string, any>): Promise<string | null> {
     const db = this.getDb();
     if (!db) return null;
 
-    const eventRef = db.collection('events').doc(eventData.id);
+    const studioId = eventData.studioId || 'studio_default';
+    const eventRef = db
+      .collection('studios')
+      .doc(studioId)
+      .collection('events')
+      .doc(eventData.id);
     await eventRef.set(
       {
         ...eventData,
+        studioId,
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
@@ -147,20 +113,25 @@ export class FirestoreService {
     return eventData.id;
   }
 
-  /**
-   * Syncs a Photo and its Drive File IDs to Firestore
-   */
   public static async syncPhoto(
+    studioId: string,
     eventId: string,
     photoData: Record<string, any>
   ): Promise<string | null> {
     const db = this.getDb();
     if (!db) return null;
 
-    const photoRef = db.collection('events').doc(eventId).collection('photos').doc(photoData.id);
+    const photoRef = db
+      .collection('studios')
+      .doc(studioId)
+      .collection('events')
+      .doc(eventId)
+      .collection('photos')
+      .doc(photoData.id);
     await photoRef.set(
       {
         ...photoData,
+        studioId,
         eventId,
         updatedAt: new Date().toISOString(),
       },
@@ -169,11 +140,8 @@ export class FirestoreService {
     return photoData.id;
   }
 
-  /**
-   * Stores 5-point aligned 128D Face Embeddings under the event subcollection
-   * Privacy Protected: Restricted from client direct read
-   */
   public static async syncFaceEmbeddings(
+    studioId: string,
     eventId: string,
     photoId: string,
     faces: Array<{
@@ -189,6 +157,8 @@ export class FirestoreService {
     const batch = db.batch();
     for (const face of faces) {
       const faceRef = db
+        .collection('studios')
+        .doc(studioId)
         .collection('events')
         .doc(eventId)
         .collection('face_embeddings')
@@ -196,6 +166,7 @@ export class FirestoreService {
 
       batch.set(faceRef, {
         id: face.id,
+        studioId,
         photoId,
         eventId,
         boundingBox: face.boundingBox,
@@ -207,29 +178,5 @@ export class FirestoreService {
 
     await batch.commit();
     return faces.length;
-  }
-
-  /**
-   * Retrieves all face embeddings for an event from Firestore
-   */
-  public static async getEventFaceEmbeddings(eventId: string): Promise<
-    Array<{ photoId: string; embedding: number[] }>
-  > {
-    const db = this.getDb();
-    if (!db) return [];
-
-    const snapshot = await db
-      .collection('events')
-      .doc(eventId)
-      .collection('face_embeddings')
-      .get();
-
-    return snapshot.docs.map((doc: any) => {
-      const data = doc.data();
-      return {
-        photoId: data.photoId,
-        embedding: data.embedding,
-      };
-    });
   }
 }

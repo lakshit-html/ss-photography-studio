@@ -2,72 +2,69 @@ const fs = require('fs');
 const path = require('path');
 const JSZip = require('jszip');
 
-const zip = new JSZip();
-const rootDir = process.cwd();
+const EXCLUDED_DIRS = new Set([
+  'node_modules',
+  '.next',
+  '.git',
+  'storage',
+  'tether_inbox',
+  'backups',
+  '.vowlens',
+  'dist',
+  'dist-electron',
+  'build/electron-app',
+  'VowLens-Share-Bundle',
+  '.firebase',
+  'bin',
+  'scratch',
+  'public/uploads',
+  'tests/fixtures',
+]);
 
-const includeDirs = ['src', 'prisma', 'uploader', 'public', 'models', 'storage', 'tests'];
-const includeFiles = [
-  'package.json',
-  'package-lock.json',
-  'tsconfig.json',
-  'tailwind.config.js',
-  'postcss.config.js',
-  'next.config.mjs',
-  'next-env.d.ts',
-  'README.md',
-  '.env.example'
-];
+const EXCLUDED_FILES = new Set([
+  '.env',
+  '.env.local',
+  '.env.production.local',
+  'dev.db',
+  'dev.db-journal',
+]);
 
-function addFileToZip(filePath, relativePath) {
-  const content = fs.readFileSync(filePath);
-  zip.file(relativePath.replace(/\\/g, '/'), content);
+function shouldExclude(relPath) {
+  const normalized = relPath.replace(/\\/g, '/');
+  if (EXCLUDED_FILES.has(path.basename(normalized))) return true;
+  if (normalized.endsWith('.zip') || normalized.endsWith('.db') || normalized.endsWith('.db-journal')) return true;
+  for (const ex of EXCLUDED_DIRS) {
+    if (normalized === ex || normalized.startsWith(`${ex}/`)) return true;
+  }
+  if (normalized.startsWith('uploader/') && normalized.endsWith('.json')) return true;
+  return false;
 }
 
-function addDirectoryToZip(dirPath, relativeDir = '') {
-  if (!fs.existsSync(dirPath)) return;
-  const items = fs.readdirSync(dirPath);
-  for (const item of items) {
-    if (item === 'node_modules' || item === '.next' || item === '.git' || item.endsWith('.zip')) continue;
-    const fullPath = path.join(dirPath, item);
-    const relPath = path.join(relativeDir, item);
-    const stat = fs.statSync(fullPath);
-    if (stat.isDirectory()) {
-      addDirectoryToZip(fullPath, relPath);
+function addFolder(zip, rootDir, currentDir) {
+  for (const entry of fs.readdirSync(currentDir, { withFileTypes: true })) {
+    const full = path.join(currentDir, entry.name);
+    const rel = path.relative(rootDir, full).replace(/\\/g, '/');
+    if (shouldExclude(rel)) continue;
+    if (entry.isDirectory()) {
+      addFolder(zip, rootDir, full);
     } else {
-      addFileToZip(fullPath, relPath);
+      zip.file(rel, fs.readFileSync(full));
     }
   }
 }
 
-for (const dir of includeDirs) {
-  const fullDir = path.join(rootDir, dir);
-  if (fs.existsSync(fullDir)) {
-    addDirectoryToZip(fullDir, dir);
-  }
+async function run() {
+  const root = path.resolve(__dirname, '..');
+  const outPath = path.join(root, 'dist', 'VowLens-Source-Clean.zip');
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const zip = new JSZip();
+  addFolder(zip, root, root);
+  const content = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+  fs.writeFileSync(outPath, content);
+  console.log(`Clean source archive written: ${outPath} (${(content.length / 1024 / 1024).toFixed(2)} MB)`);
 }
 
-for (const file of includeFiles) {
-  const fullFile = path.join(rootDir, file);
-  if (fs.existsSync(fullFile)) {
-    addFileToZip(fullFile, file);
-  }
-}
-
-console.log('Generating ZIP archive...');
-zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE', compressionOptions: { level: 6 } })
-  .then(buffer => {
-    const destPath = path.join(rootDir, 'SS-Photography-Platform.zip');
-    fs.writeFileSync(destPath, buffer);
-    console.log(`ZIP created successfully at ${destPath} (${(buffer.length / 1024 / 1024).toFixed(2)} MB)`);
-    try {
-      const desktopPath = 'C:/Users/Suresh/Desktop/SS-Photography-Platform.zip';
-      fs.writeFileSync(desktopPath, buffer);
-      console.log(`Desktop copy updated at ${desktopPath}`);
-    } catch (e) {
-      console.log('Could not write desktop copy directly:', e.message);
-    }
-  })
-  .catch(err => {
-    console.error('Error generating ZIP:', err);
-    process.exit(1);
-  });
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

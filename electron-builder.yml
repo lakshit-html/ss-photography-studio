@@ -1,0 +1,40 @@
+appId: com.vowlens.studio
+productName: VowLens Studio
+copyright: Copyright © 2026 VowLens
+directories:
+  output: dist-electron
+  buildResources: build
+files:
+  - electron/**/*
+  - build/icon.*
+  - package.json
+  - "!build/electron-app/**"
+extraResources:
+  - from: build/electron-app
+    to: app
+    filter:
+      - "**/*"
+      - "**/.*"
+      - "**/node_modules/**"
+      - "**/node_modules/**/*"
+  - from: build/icon.ico
+    to: icon.ico
+asar: true
+afterPack: scripts/electron-after-pack.cjs
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  executableName: VowLens
+  icon: build/icon.ico
+  artifactName: VowLens Setup ${version}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: VowLens Studio
+  uninstallDisplayName: VowLens Studio
+  deleteAppDataOnUninstall: false

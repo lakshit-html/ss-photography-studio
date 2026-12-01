@@ -2,20 +2,51 @@ import { NextRequest, NextResponse } from 'next/server';
 import fs from 'fs';
 import path from 'path';
 import prisma from '@/lib/prisma';
-import { requireAdminFromRequest } from '@/lib/auth';
+import { requireStudioOrIngestAuth } from '@/lib/auth';
+import { getUploaderDataDir } from '@/lib/paths';
 
 export const dynamic = 'force-dynamic';
 
-const CONFIG_PATH = path.resolve(process.cwd(), 'uploader/active-event.json');
+function getConfigPath() {
+  return path.join(getUploaderDataDir(), 'active-event.json');
+}
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    if (fs.existsSync(CONFIG_PATH)) {
-      const data = JSON.parse(await fs.promises.readFile(CONFIG_PATH, 'utf8'));
+    const auth = await requireStudioOrIngestAuth(req);
+    if (!auth) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    const settings = await prisma.studioSettings.findUnique({
+      where: { studioId: auth.studioId },
+      select: { defaultEventId: true },
+    });
+
+    if (settings?.defaultEventId) {
+      const matched = await prisma.event.findFirst({
+        where: { id: settings.defaultEventId, studioId: auth.studioId },
+      });
+      if (matched) {
+        return NextResponse.json({
+          eventId: matched.id,
+          activeEventId: matched.id,
+          eventTitle: matched.title,
+          slug: matched.slug,
+        });
+      }
+    }
+
+    const configPath = getConfigPath();
+    if (fs.existsSync(configPath)) {
+      const data = JSON.parse(await fs.promises.readFile(configPath, 'utf8'));
       const candidateId = data.eventId || data.activeEventId || '';
       if (candidateId) {
         const matched = await prisma.event.findFirst({
-          where: { OR: [{ id: candidateId }, { slug: candidateId }] },
+          where: {
+            studioId: auth.studioId,
+            OR: [{ id: candidateId }, { slug: candidateId }],
+          },
         });
         if (matched) {
           return NextResponse.json({
@@ -28,9 +59,8 @@ export async function GET() {
       }
     }
 
-    // Default to latest active event
     const latest = await prisma.event.findFirst({
-      where: { status: 'ACTIVE' },
+      where: { studioId: auth.studioId, status: 'ACTIVE' },
       orderBy: { eventDate: 'desc' },
     });
 
@@ -41,14 +71,14 @@ export async function GET() {
       slug: latest?.slug || '',
     });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to resolve active event' }, { status: 500 });
   }
 }
 
 export async function POST(req: NextRequest) {
   try {
-    const admin = await requireAdminFromRequest(req);
-    if (!admin) {
+    const auth = await requireStudioOrIngestAuth(req);
+    if (!auth) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
@@ -57,28 +87,34 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'eventId is required' }, { status: 400 });
     }
 
-    const event = await prisma.event.findUnique({
-      where: { id: eventId },
+    const event = await prisma.event.findFirst({
+      where: { id: eventId, studioId: auth.studioId },
     });
 
     if (!event) {
-      return NextResponse.json({ error: 'Event not found' }, { status: 404 });
+      return NextResponse.json({ error: 'Event not found in your studio' }, { status: 404 });
     }
 
+    await prisma.studioSettings.upsert({
+      where: { studioId: auth.studioId },
+      update: { defaultEventId: event.id },
+      create: { studioId: auth.studioId, defaultEventId: event.id },
+    });
+
     const payload = {
+      studioId: auth.studioId,
       eventId: event.id,
       eventTitle: event.title,
       slug: event.slug,
       updatedAt: new Date().toISOString(),
     };
 
-    const dir = path.dirname(CONFIG_PATH);
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-
-    await fs.promises.writeFile(CONFIG_PATH, JSON.stringify(payload, null, 2), 'utf8');
+    const configPath = getConfigPath();
+    fs.mkdirSync(path.dirname(configPath), { recursive: true });
+    await fs.promises.writeFile(configPath, JSON.stringify(payload, null, 2), 'utf8');
 
     return NextResponse.json({ success: true, activeEvent: payload });
   } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+    return NextResponse.json({ error: 'Failed to update active event' }, { status: 500 });
   }
 }

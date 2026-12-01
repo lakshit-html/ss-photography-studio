@@ -10,57 +10,93 @@ import {
   Trash2,
   RefreshCw,
   X,
-  Sparkles,
   Download,
   AlertCircle,
   CheckCircle2,
-  MapPin,
-  Clock,
+  Search,
+  Archive,
+  PauseCircle,
+  PlayCircle,
+  Edit3,
+  FileJson,
 } from 'lucide-react';
 
 interface WeddingEvent {
   id: string;
   title: string;
   slug: string;
+  eventType: string;
   brideName?: string;
   groomName?: string;
   eventDate: string;
   location?: string;
-  coverPhoto?: string;
+  description?: string;
   photoCount: number;
+  faceCount: number;
   usedStorageBytes: number;
   status: string;
-  qrCodeDataUrl?: string;
+  isPublic: boolean;
+  allowGuestDownloads: boolean;
+  downloadWatermarkedOnly: boolean;
+  guestAccessPaused: boolean;
+  guestAccess?: {
+    privacyMode: string;
+    allowEventWideBrowse: boolean;
+  };
 }
+
+const EVENT_TYPES = [
+  'WEDDING',
+  'RECEPTION',
+  'ENGAGEMENT',
+  'MEHENDI',
+  'HALDI',
+  'SANGEET',
+  'BIRTHDAY',
+  'CORPORATE',
+  'OTHER',
+];
 
 export default function AdminEventsPage() {
   const [events, setEvents] = useState<WeddingEvent[]>([]);
   const [loading, setLoading] = useState(true);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [sortBy, setSortBy] = useState<'DATE_DESC' | 'DATE_ASC' | 'PHOTOS'>('DATE_DESC');
+
   const [modalOpen, setModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const [successToast, setSuccessToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const [formData, setFormData] = useState({
     title: '',
+    eventType: 'WEDDING',
     brideName: '',
     groomName: '',
     eventDate: new Date().toISOString().split('T')[0],
     location: '',
-    coverPhoto: 'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1600&q=80',
+    coverPhoto: '',
     description: '',
+    allowGuestDownloads: true,
+    downloadWatermarkedOnly: false,
+    allowEventWideBrowse: false,
+    isPublic: true,
   });
+
+  const showToast = (msg: string) => {
+    setToast(msg);
+    setTimeout(() => setToast(null), 4000);
+  };
 
   const fetchEvents = async () => {
     try {
       setLoading(true);
       const res = await fetch('/api/events');
       if (res.ok) {
-        const data = await res.json();
-        setEvents(data);
+        setEvents(await res.json());
       }
-    } catch (err) {
-      console.error('Failed to load events:', err);
     } finally {
       setLoading(false);
     }
@@ -70,223 +106,328 @@ export default function AdminEventsPage() {
     fetchEvents();
   }, []);
 
-  const handleCreateEvent = async (e: React.FormEvent) => {
+  const openCreateModal = () => {
+    setEditingId(null);
+    setFormError(null);
+    setFormData({
+      title: '',
+      eventType: 'WEDDING',
+      brideName: '',
+      groomName: '',
+      eventDate: new Date().toISOString().split('T')[0],
+      location: '',
+      coverPhoto: '',
+      description: '',
+      allowGuestDownloads: true,
+      downloadWatermarkedOnly: false,
+      allowEventWideBrowse: false,
+      isPublic: true,
+    });
+    setModalOpen(true);
+  };
+
+  const openEditModal = (evt: WeddingEvent) => {
+    setEditingId(evt.id);
+    setFormError(null);
+    setFormData({
+      title: evt.title,
+      eventType: evt.eventType || 'WEDDING',
+      brideName: evt.brideName || '',
+      groomName: evt.groomName || '',
+      eventDate: new Date(evt.eventDate).toISOString().split('T')[0],
+      location: evt.location || '',
+      coverPhoto: '',
+      description: evt.description || '',
+      allowGuestDownloads: evt.allowGuestDownloads,
+      downloadWatermarkedOnly: evt.downloadWatermarkedOnly,
+      allowEventWideBrowse: !!evt.guestAccess?.allowEventWideBrowse,
+      isPublic: evt.isPublic,
+    });
+    setModalOpen(true);
+  };
+
+  const handleSaveEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
     setSubmitting(true);
 
     try {
-      const res = await fetch('/api/events', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-camera-ingest-key': 'ss_cam_ingest_key_wedding_2026',
-        },
-        credentials: 'include',
-        body: JSON.stringify(formData),
+      const url = editingId ? `/api/events/${editingId}` : '/api/events';
+      const method = editingId ? 'PUT' : 'POST';
+      const payload = {
+        ...formData,
+        coverPhoto: formData.coverPhoto.trim() || undefined,
+      };
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
-
       const data = await res.json();
-
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to create event. Please verify details.');
-      }
+      if (!res.ok) throw new Error(data.error || 'Failed to save event');
 
       setModalOpen(false);
-      setSuccessToast(`Wedding event "${formData.title}" created with QR code!`);
-      setTimeout(() => setSuccessToast(null), 4000);
-
-      // Reset form
-      setFormData({
-        title: '',
-        brideName: '',
-        groomName: '',
-        eventDate: new Date().toISOString().split('T')[0],
-        location: '',
-        coverPhoto: 'https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1600&q=80',
-        description: '',
-      });
-
+      showToast(editingId ? `Updated "${formData.title}"` : `Created "${formData.title}"`);
       fetchEvents();
     } catch (err: any) {
-      setFormError(err.message || 'Error creating event');
+      setFormError(err.message);
     } finally {
       setSubmitting(false);
     }
   };
 
-  const handleDeleteEvent = async (id: string, title: string) => {
-    if (!confirm(`Are you sure you want to permanently delete "${title}" and all its photos?`)) return;
-
-    try {
-      const res = await fetch(`/api/events/${id}`, {
-        method: 'DELETE',
-        headers: {
-          'x-camera-ingest-key': 'ss_cam_ingest_key_wedding_2026',
-        },
-        credentials: 'include',
-      });
-      if (res.ok) {
-        setEvents((prev) => prev.filter((e) => e.id !== id));
-        setSuccessToast(`Deleted "${title}"`);
-        setTimeout(() => setSuccessToast(null), 3000);
-      } else {
-        alert('Failed to delete event');
-      }
-    } catch (err) {
-      console.error('Delete error:', err);
+  const handleTogglePause = async (evt: WeddingEvent) => {
+    const res = await fetch(`/api/events/${evt.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ guestAccessPaused: !evt.guestAccessPaused }),
+    });
+    if (res.ok) {
+      showToast(evt.guestAccessPaused ? `Guest access resumed for "${evt.title}"` : `Guest access paused for "${evt.title}"`);
+      fetchEvents();
     }
   };
 
+  const handleArchiveToggle = async (evt: WeddingEvent) => {
+    const nextStatus = evt.status === 'ARCHIVED' ? 'ACTIVE' : 'ARCHIVED';
+    const res = await fetch(`/api/events/${evt.id}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    if (res.ok) {
+      showToast(`${nextStatus === 'ARCHIVED' ? 'Archived' : 'Restored'} "${evt.title}"`);
+      fetchEvents();
+    }
+  };
+
+  const handleDeleteEvent = async (evt: WeddingEvent) => {
+    if (!confirm(`Delete event "${evt.title}" metadata locally? Your Google Drive files will NOT be deleted.`)) return;
+    const alsoDeleteDrive = confirm(
+      'Do you ALSO want to permanently delete the photos for this event from Google Drive? Click Cancel to KEEP Google Drive files safe.'
+    );
+    const res = await fetch(`/api/events/${evt.id}?deleteDrive=${alsoDeleteDrive}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) {
+      showToast(`Deleted "${evt.title}"`);
+      fetchEvents();
+    }
+  };
+
+  const filtered = events
+    .filter((evt) => {
+      if (statusFilter !== 'ALL' && evt.status !== statusFilter) return false;
+      if (searchQuery.trim()) {
+        const q = searchQuery.toLowerCase();
+        return (
+          evt.title.toLowerCase().includes(q) ||
+          (evt.location || '').toLowerCase().includes(q) ||
+          (evt.brideName || '').toLowerCase().includes(q) ||
+          (evt.groomName || '').toLowerCase().includes(q)
+        );
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      if (sortBy === 'PHOTOS') return b.photoCount - a.photoCount;
+      const ta = new Date(a.eventDate).getTime();
+      const tb = new Date(b.eventDate).getTime();
+      return sortBy === 'DATE_ASC' ? ta - tb : tb - ta;
+    });
+
   return (
-    <div className="p-8 sm:p-12 max-w-7xl mx-auto w-full space-y-8">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2A2A2A] pb-6">
+    <div className="p-6 sm:p-10 max-w-7xl mx-auto w-full space-y-7">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[#2B3142] pb-6">
         <div>
-          <span className="text-[11px] uppercase tracking-[0.25em] text-amber-400 font-semibold font-sans">
-            Studio Event Management
-          </span>
-          <h1 className="text-3xl font-bold text-white tracking-tight mt-1">
-            Wedding Events
-          </h1>
+          <p className="text-xs text-[#C9A96E] font-medium">Event Management</p>
+          <h1 className="font-serif text-3xl font-bold text-[#F5F1E8] mt-1">Events & Galleries</h1>
         </div>
 
-        <div className="flex items-center space-x-3">
+        <div className="flex items-center gap-3">
           <button
             onClick={fetchEvents}
-            className="p-2.5 rounded-xl bg-[#1C1C1C] border border-[#333333] text-[#AAAAAA] hover:text-white transition-colors"
-            title="Refresh list"
+            aria-label="Refresh events"
+            className="p-2.5 rounded-xl bg-[#181C26] border border-[#2B3142] text-[#9CA3AF] hover:text-[#F5F1E8]"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
 
           <button
-            onClick={() => {
-              setFormError(null);
-              setModalOpen(true);
-            }}
-            className="flex items-center space-x-2 px-5 py-2.5 rounded-xl bg-amber-500 text-black font-semibold text-xs uppercase tracking-wider hover:bg-amber-400 transition-all shadow-md shadow-amber-500/20"
+            onClick={openCreateModal}
+            className="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#C9A96E] text-[#10131C] font-semibold text-xs hover:bg-[#D8BC87]"
           >
             <Plus className="w-4 h-4" />
-            <span>Create Wedding Event</span>
+            <span>Create Event</span>
           </button>
         </div>
       </div>
 
-      {/* Toast Notification */}
-      {successToast && (
-        <div className="p-4 rounded-xl bg-green-500/10 border border-green-500/30 text-green-300 text-xs flex items-center space-x-2">
-          <CheckCircle2 className="w-4 h-4 text-green-400 shrink-0" />
-          <span>{successToast}</span>
+      {toast && (
+        <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
+          <span>{toast}</span>
         </div>
       )}
 
-      {/* Events Table / List */}
-      <div className="rounded-2xl bg-[#141414] border border-[#2E2E2E] overflow-hidden shadow-xl">
-        {events.length === 0 && !loading ? (
-          <div className="p-16 text-center space-y-4">
-            <div className="w-14 h-14 rounded-2xl bg-[#1E1E1E] border border-[#333333] flex items-center justify-center text-amber-400 mx-auto">
-              <Calendar className="w-7 h-7" />
-            </div>
-            <h3 className="text-lg font-bold text-white">No Wedding Events Yet</h3>
-            <p className="text-xs text-[#888888] max-w-sm mx-auto leading-relaxed">
-              Create your first real wedding event to generate a unique guest QR code and start tethered camera ingestion.
+      {/* Search, Filter, Sort */}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="relative flex-1 min-w-[220px]">
+          <Search className="w-4 h-4 text-[#9CA3AF] absolute left-3.5 top-2.5" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search events by title, couple, or venue..."
+            className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs text-[#F5F1E8]"
+          />
+        </div>
+
+        <select
+          aria-label="Filter by status"
+          value={statusFilter}
+          onChange={(e) => setStatusFilter(e.target.value)}
+          className="px-3.5 py-2 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs text-[#F5F1E8]"
+        >
+          <option value="ALL">All Statuses</option>
+          <option value="ACTIVE">Active</option>
+          <option value="PROCESSING">Processing</option>
+          <option value="COMPLETED">Completed</option>
+          <option value="ARCHIVED">Archived</option>
+        </select>
+
+        <select
+          aria-label="Sort events"
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as any)}
+          className="px-3.5 py-2 rounded-xl bg-[#181C26] border border-[#2B3142] text-xs text-[#F5F1E8]"
+        >
+          <option value="DATE_DESC">Newest Date First</option>
+          <option value="DATE_ASC">Oldest Date First</option>
+          <option value="PHOTOS">Most Photos</option>
+        </select>
+      </div>
+
+      {/* Events List */}
+      <div className="rounded-2xl bg-[#181C26] border border-[#2B3142] overflow-hidden">
+        {filtered.length === 0 && !loading ? (
+          <div className="p-14 text-center space-y-4">
+            <Calendar className="w-8 h-8 text-[#C9A96E] mx-auto" />
+            <h2 className="font-serif text-xl font-bold text-[#F5F1E8]">No Matching Events</h2>
+            <p className="text-xs text-[#9CA3AF] max-w-sm mx-auto">
+              Create an event to generate a guest QR code, enable selfie search, and archive photos to Google Drive.
             </p>
             <button
-              onClick={() => {
-                setFormError(null);
-                setModalOpen(true);
-              }}
-              className="px-6 py-2.5 rounded-xl bg-amber-500 text-black font-semibold text-xs uppercase tracking-wider hover:bg-amber-400"
+              onClick={openCreateModal}
+              className="px-5 py-2.5 rounded-xl bg-[#C9A96E] text-[#10131C] font-semibold text-xs"
             >
-              Create First Event
+              Create Event
             </button>
           </div>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-[#282828] text-[#888888] uppercase text-[10px] tracking-wider bg-[#1A1A1A]">
-                  <th className="py-4 px-6">Wedding Event</th>
-                  <th className="py-4 px-4">Couple</th>
-                  <th className="py-4 px-4">Date & Venue</th>
-                  <th className="py-4 px-4">Ingested Photos</th>
-                  <th className="py-4 px-4">Status</th>
-                  <th className="py-4 px-6 text-right">Actions</th>
+                <tr className="border-b border-[#2B3142] text-[#9CA3AF] bg-[#10131C]/50">
+                  <th className="py-3.5 px-5 font-medium">Event</th>
+                  <th className="py-3.5 px-4 font-medium">Type & Date</th>
+                  <th className="py-3.5 px-4 font-medium">Indexed</th>
+                  <th className="py-3.5 px-4 font-medium">Status & Privacy</th>
+                  <th className="py-3.5 px-5 font-medium text-right">Controls</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#222222]">
-                {events.map((evt) => (
-                  <tr key={evt.id} className="text-[#CCCCCC] hover:bg-[#1A1A1A]/50 transition-colors">
-                    <td className="py-4 px-6">
-                      <p className="font-semibold text-sm text-white">{evt.title}</p>
-                      <p className="text-[10px] text-[#666666] font-mono">/event/{evt.slug}</p>
+              <tbody className="divide-y divide-[#2B3142]/70">
+                {filtered.map((evt) => (
+                  <tr key={evt.id} className="hover:bg-[#10131C]/40 transition-colors">
+                    <td className="py-4 px-5">
+                      <p className="font-semibold text-sm text-[#F5F1E8]">{evt.title}</p>
+                      <p className="text-[11px] text-[#9CA3AF]">
+                        {[evt.brideName, evt.groomName].filter(Boolean).join(' & ') || '—'}
+                        {evt.location ? ` • ${evt.location}` : ''}
+                      </p>
                     </td>
                     <td className="py-4 px-4">
-                      {evt.brideName || evt.groomName ? (
-                        <span className="text-amber-300 font-medium">
-                          {evt.brideName} {evt.groomName ? `& ${evt.groomName}` : ''}
+                      <span className="text-[#C9A96E] font-medium">{evt.eventType}</span>
+                      <p className="text-[11px] text-[#9CA3AF] mt-0.5">
+                        {new Date(evt.eventDate).toLocaleDateString()}
+                      </p>
+                    </td>
+                    <td className="py-4 px-4 tabular-nums">
+                      <p className="font-semibold text-[#F5F1E8]">{evt.photoCount} photos</p>
+                      <p className="text-[11px] text-[#9CA3AF]">{evt.faceCount} faces</p>
+                    </td>
+                    <td className="py-4 px-4">
+                      <div className="flex flex-wrap gap-1.5">
+                        <span className="px-2 py-0.5 rounded-md bg-[#10131C] border border-[#2B3142] text-[#F5F1E8] text-[11px]">
+                          {evt.status}
                         </span>
-                      ) : (
-                        <span className="text-[#666666]">—</span>
-                      )}
-                    </td>
-                    <td className="py-4 px-4">
-                      <div className="space-y-0.5">
-                        <p className="text-white">
-                          {new Date(evt.eventDate).toLocaleDateString('en-US', {
-                            month: 'short',
-                            day: 'numeric',
-                            year: 'numeric',
-                          })}
-                        </p>
-                        <p className="text-[11px] text-[#777777] truncate max-w-[180px]">
-                          {evt.location || 'Venue TBD'}
-                        </p>
+                        <span className="px-2 py-0.5 rounded-md bg-[#10131C] border border-[#2B3142] text-[#9CA3AF] text-[11px]">
+                          {evt.guestAccessPaused
+                            ? 'Paused'
+                            : evt.guestAccess?.allowEventWideBrowse
+                              ? 'Full Browse'
+                              : 'Selfie-Only'}
+                        </span>
                       </div>
                     </td>
-                    <td className="py-4 px-4">
-                      <span className="font-mono text-white font-bold">{evt.photoCount || 0}</span>
-                      <span className="text-[#777777] text-[10px] ml-1">frames</span>
-                    </td>
-                    <td className="py-4 px-4">
-                      <span className="px-2.5 py-1 rounded-full bg-green-500/10 border border-green-500/30 text-green-400 text-[10px] uppercase tracking-wider font-semibold">
-                        {evt.status}
-                      </span>
-                    </td>
-                    <td className="py-4 px-6 text-right">
-                      <div className="flex items-center justify-end space-x-2">
+                    <td className="py-4 px-5">
+                      <div className="flex items-center justify-end gap-1.5">
                         <Link
                           href={`/event/${evt.slug}`}
                           target="_blank"
-                          className="p-2 rounded-lg bg-[#222222] text-[#AAAAAA] hover:text-white transition-colors"
-                          title="Open Guest Discovery Gallery"
+                          aria-label={`Open guest gallery for ${evt.title}`}
+                          title="Open Guest Gallery"
+                          className="p-2 rounded-lg bg-[#10131C] text-[#9CA3AF] hover:text-[#F5F1E8]"
                         >
                           <ExternalLink className="w-4 h-4" />
                         </Link>
-
                         <a
                           href={`/api/events/${evt.id}/qr?format=png`}
                           download
-                          className="p-2 rounded-lg bg-[#222222] text-[#AAAAAA] hover:text-amber-400 transition-colors"
-                          title="Download QR Code PNG"
+                          aria-label={`Download QR for ${evt.title}`}
+                          title="Download QR PNG"
+                          className="p-2 rounded-lg bg-[#10131C] text-[#9CA3AF] hover:text-[#C9A96E]"
                         >
                           <QrCode className="w-4 h-4" />
                         </a>
-
                         <a
-                          href={`/api/events/${evt.id}/qr?format=poster`}
+                          href={`/api/events/${evt.id}?export=metadata`}
                           download
-                          className="p-2 rounded-lg bg-[#222222] text-[#AAAAAA] hover:text-amber-400 transition-colors"
-                          title="Download Table Easel Poster (SVG)"
+                          aria-label={`Export metadata for ${evt.title}`}
+                          title="Export Metadata JSON"
+                          className="p-2 rounded-lg bg-[#10131C] text-[#9CA3AF] hover:text-[#F5F1E8]"
                         >
-                          <Download className="w-4 h-4" />
+                          <FileJson className="w-4 h-4" />
                         </a>
-
                         <button
-                          onClick={() => handleDeleteEvent(evt.id, evt.title)}
-                          className="p-2 rounded-lg bg-[#222222] text-[#AAAAAA] hover:text-red-400 transition-colors"
+                          onClick={() => handleTogglePause(evt)}
+                          aria-label={evt.guestAccessPaused ? 'Resume guest access' : 'Pause guest access'}
+                          title={evt.guestAccessPaused ? 'Resume Guest Access' : 'Pause Guest Access'}
+                          className="p-2 rounded-lg bg-[#10131C] text-[#9CA3AF] hover:text-[#C9A96E]"
+                        >
+                          {evt.guestAccessPaused ? <PlayCircle className="w-4 h-4" /> : <PauseCircle className="w-4 h-4" />}
+                        </button>
+                        <button
+                          onClick={() => openEditModal(evt)}
+                          aria-label={`Edit ${evt.title}`}
+                          title="Edit Event"
+                          className="p-2 rounded-lg bg-[#10131C] text-[#9CA3AF] hover:text-[#F5F1E8]"
+                        >
+                          <Edit3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleArchiveToggle(evt)}
+                          aria-label={evt.status === 'ARCHIVED' ? 'Restore event' : 'Archive event'}
+                          title={evt.status === 'ARCHIVED' ? 'Restore Event' : 'Archive Event'}
+                          className="p-2 rounded-lg bg-[#10131C] text-[#9CA3AF] hover:text-[#F5F1E8]"
+                        >
+                          <Archive className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDeleteEvent(evt)}
+                          aria-label={`Delete ${evt.title}`}
                           title="Delete Event"
+                          className="p-2 rounded-lg bg-[#10131C] text-[#9CA3AF] hover:text-red-300"
                         >
                           <Trash2 className="w-4 h-4" />
                         </button>
@@ -300,111 +441,142 @@ export default function AdminEventsPage() {
         )}
       </div>
 
-      {/* Create Event Modal */}
+      {/* Create / Edit Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="w-full max-w-xl rounded-2xl bg-[#181818] border border-[#333333] p-6 sm:p-8 space-y-6 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-[#2A2A2A] pb-4">
-              <h3 className="text-xl font-bold text-white">Create Wedding Event</h3>
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xl rounded-2xl bg-[#181C26] border border-[#2B3142] p-6 sm:p-7 space-y-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-[#2B3142] pb-3">
+              <h2 className="font-serif text-xl font-bold text-[#F5F1E8]">
+                {editingId ? 'Edit Event' : 'Create New Event'}
+              </h2>
               <button
                 onClick={() => setModalOpen(false)}
-                className="p-1.5 rounded-lg text-[#888888] hover:text-white hover:bg-[#252525]"
+                aria-label="Close modal"
+                className="p-1.5 rounded-lg text-[#9CA3AF] hover:text-[#F5F1E8]"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
             {formError && (
-              <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/30 text-red-400 text-xs flex items-center space-x-2">
+              <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300 text-xs flex items-center gap-2">
                 <AlertCircle className="w-4 h-4 shrink-0" />
                 <span>{formError}</span>
               </div>
             )}
 
-            <form onSubmit={handleCreateEvent} className="space-y-4">
-              <div className="space-y-1.5">
-                <label className="text-[11px] uppercase tracking-wider text-[#CCCCCC] font-medium">Wedding / Event Title *</label>
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g. Reception, Sangeet Night, Royal Palace Vows"
-                  value={formData.title}
-                  onChange={(e) => setFormData({ ...formData, title: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl bg-[#222222] border border-[#3A3A3A] text-white text-xs placeholder:text-[#666666] focus:outline-none focus:border-amber-500"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-[11px] uppercase tracking-wider text-[#CCCCCC] font-medium">Bride Name</label>
+            <form onSubmit={handleSaveEvent} className="space-y-4 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-2 space-y-1">
+                  <label className="text-[#F5F1E8] font-medium">Event Title *</label>
                   <input
                     type="text"
-                    placeholder="e.g. Priya"
+                    required
+                    value={formData.title}
+                    onChange={(e) => setFormData({ ...formData, title: e.target.value })}
+                    placeholder="e.g. Mehendi & Sangeet"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-[#F5F1E8]"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="text-[#F5F1E8] font-medium">Event Type</label>
+                  <select
+                    value={formData.eventType}
+                    onChange={(e) => setFormData({ ...formData, eventType: e.target.value })}
+                    className="w-full px-3 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-[#F5F1E8]"
+                  >
+                    {EVENT_TYPES.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[#F5F1E8] font-medium">Person / Bride Name</label>
+                  <input
+                    type="text"
                     value={formData.brideName}
                     onChange={(e) => setFormData({ ...formData, brideName: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl bg-[#222222] border border-[#3A3A3A] text-white text-xs placeholder:text-[#666666] focus:outline-none focus:border-amber-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-[#F5F1E8]"
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-[11px] uppercase tracking-wider text-[#CCCCCC] font-medium">Groom Name</label>
+                <div className="space-y-1">
+                  <label className="text-[#F5F1E8] font-medium">Partner / Groom Name</label>
                   <input
                     type="text"
-                    placeholder="e.g. Raj"
                     value={formData.groomName}
                     onChange={(e) => setFormData({ ...formData, groomName: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl bg-[#222222] border border-[#3A3A3A] text-white text-xs placeholder:text-[#666666] focus:outline-none focus:border-amber-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-[#F5F1E8]"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label className="text-[11px] uppercase tracking-wider text-[#CCCCCC] font-medium">Event Date *</label>
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[#F5F1E8] font-medium">Event Date *</label>
                   <input
                     type="date"
                     required
                     value={formData.eventDate}
                     onChange={(e) => setFormData({ ...formData, eventDate: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl bg-[#222222] border border-[#3A3A3A] text-white text-xs focus:outline-none focus:border-amber-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-[#F5F1E8]"
                   />
                 </div>
-                <div className="space-y-1.5">
-                  <label className="text-[11px] uppercase tracking-wider text-[#CCCCCC] font-medium">Location / Venue</label>
+                <div className="space-y-1">
+                  <label className="text-[#F5F1E8] font-medium">Venue / Location</label>
                   <input
                     type="text"
-                    placeholder="e.g. Shahi Bagh, Palace Grounds"
                     value={formData.location}
                     onChange={(e) => setFormData({ ...formData, location: e.target.value })}
-                    className="w-full px-4 py-2.5 rounded-xl bg-[#222222] border border-[#3A3A3A] text-white text-xs placeholder:text-[#666666] focus:outline-none focus:border-amber-500"
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-[#F5F1E8]"
                   />
                 </div>
               </div>
 
-              <div className="space-y-1.5">
-                <label className="text-[11px] uppercase tracking-wider text-[#CCCCCC] font-medium">Cover Photo URL</label>
-                <input
-                  type="url"
-                  placeholder="https://..."
-                  value={formData.coverPhoto}
-                  onChange={(e) => setFormData({ ...formData, coverPhoto: e.target.value })}
-                  className="w-full px-4 py-2.5 rounded-xl bg-[#222222] border border-[#3A3A3A] text-white text-xs placeholder:text-[#666666] focus:outline-none focus:border-amber-500"
-                />
+              <div className="p-3.5 rounded-xl bg-[#10131C] border border-[#2B3142] space-y-2.5">
+                <p className="font-semibold text-[#C9A96E]">Privacy & Guest Download Controls</p>
+                <label className="flex items-center gap-2.5 cursor-pointer text-[#F5F1E8]">
+                  <input
+                    type="checkbox"
+                    checked={formData.allowGuestDownloads}
+                    onChange={(e) => setFormData({ ...formData, allowGuestDownloads: e.target.checked })}
+                  />
+                  <span>Allow guests to download matched photos</span>
+                </label>
+                <label className="flex items-center gap-2.5 cursor-pointer text-[#F5F1E8]">
+                  <input
+                    type="checkbox"
+                    checked={formData.downloadWatermarkedOnly}
+                    onChange={(e) => setFormData({ ...formData, downloadWatermarkedOnly: e.target.checked })}
+                  />
+                  <span>Restrict guest downloads to watermarked previews only</span>
+                </label>
+                <label className="flex items-center gap-2.5 cursor-pointer text-[#F5F1E8]">
+                  <input
+                    type="checkbox"
+                    checked={formData.allowEventWideBrowse}
+                    onChange={(e) => setFormData({ ...formData, allowEventWideBrowse: e.target.checked })}
+                  />
+                  <span>Allow full event-wide gallery browsing (default: Selfie Search Only)</span>
+                </label>
               </div>
 
-              <div className="pt-4 flex items-center justify-end space-x-3 border-t border-[#2A2A2A]">
+              <div className="pt-3 flex justify-end gap-2 border-t border-[#2B3142]">
                 <button
                   type="button"
                   onClick={() => setModalOpen(false)}
-                  className="px-5 py-2.5 rounded-xl bg-[#2A2A2A] text-[#AAAAAA] hover:text-white text-xs uppercase tracking-wider"
+                  className="px-4 py-2.5 rounded-xl bg-[#10131C] border border-[#2B3142] text-[#9CA3AF]"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   disabled={submitting}
-                  className="px-6 py-2.5 rounded-xl bg-amber-500 text-black font-semibold text-xs uppercase tracking-wider hover:bg-amber-400 disabled:opacity-50"
+                  className="px-6 py-2.5 rounded-xl bg-[#C9A96E] text-[#10131C] font-semibold"
                 >
-                  {submitting ? 'Creating Event...' : 'Create Wedding & QR Code'}
+                  {submitting ? 'Saving...' : editingId ? 'Save Changes' : 'Create Event & QR'}
                 </button>
               </div>
             </form>

@@ -1,94 +1,62 @@
 import React from 'react';
-import Image from 'next/image';
-import Link from 'next/link';
+import { ShieldCheck, Cpu, HardDrive, Lock } from 'lucide-react';
 import Navbar from '@/components/Navbar';
 import Footer from '@/components/Footer';
-import { Camera, ShieldCheck, ArrowRight } from 'lucide-react';
 
-export default function AboutPage() {
+export default function ArchitecturePage() {
   return (
-    <div className="min-h-screen bg-[#FAF8F5] text-[#1A1918] flex flex-col font-sans">
+    <div className="min-h-screen bg-[#10131C] text-[#F5F1E8] flex flex-col">
       <Navbar />
 
-      <main className="flex-1 max-w-7xl mx-auto px-6 lg:px-12 pt-36 pb-24 w-full space-y-24">
-        {/* Story Section */}
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-12 items-center">
-          <div className="space-y-6">
-            <span className="text-[11px] font-semibold uppercase tracking-[0.3em] text-amber-800">
-              The Atelier Story
-            </span>
-            <h1 className="font-serif text-4xl sm:text-5xl font-bold tracking-tight text-[#1A1918] leading-tight">
-              Crafting Legacies with Photographic Mastery
-            </h1>
-            <p className="text-xs sm:text-sm text-[#666666] leading-relaxed">
-              SS Photography was established with a singular devotion: to preserve weddings with the depth,
-              grace, and poise of fine art portraiture.
-              We document royal nuptials, palace ceremonies, and intimate celebrations worldwide.
-            </p>
-            <p className="text-xs sm:text-sm text-[#666666] leading-relaxed">
-              Every wedding is an unrepeatable gathering of family, rituals, and emotion.
-              Our discreet, unobtrusive approach allows couples and guests to immerse themselves fully
-              while our cameras document every authentic interaction.
-            </p>
-            <div className="pt-2">
-              <Link
-                href="/contact"
-                className="inline-flex items-center space-x-2 text-xs uppercase tracking-widest text-amber-800 hover:text-black font-semibold"
+      <main className="flex-1 pt-32 pb-20 max-w-5xl mx-auto w-full px-6 lg:px-10 space-y-12">
+        <div className="space-y-3 max-w-2xl">
+          <p className="text-xs font-semibold uppercase tracking-widest text-[#C9A96E]">
+            Architecture &amp; Transparency
+          </p>
+          <h1 className="text-3xl sm:text-5xl font-serif font-bold text-[#F5F1E8]">
+            Studio-Owned Storage. Local AI. Honest Limits.
+          </h1>
+          <p className="text-sm sm:text-base text-[#9CA3AF] leading-relaxed">
+            VowLens is engineered so independent photography studios keep control of client wedding archives without vendor cloud markups.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {[
+            {
+              icon: Cpu,
+              title: 'Hardware-Friendly CPU Inference',
+              desc: 'Tested for Windows 10/11 laptops with Intel Core i3 processors and 8 GB RAM. Concurrency is bounded to prevent thermal throttling or out-of-memory crashes.',
+            },
+            {
+              icon: HardDrive,
+              title: 'Google Drive Storage & Quotas',
+              desc: 'Each studio connects its own Google account via OAuth drive.file scope. Free 15 GB consumer accounts are suitable for trials; commercial weddings require sufficient Drive capacity provided by the studio.',
+            },
+            {
+              icon: Lock,
+              title: 'Zero Biometric Selfie Retention',
+              desc: 'Guest selfies are evaluated in RAM against the active event descriptors and discarded immediately. Original wedding photos stay private behind authenticated studio/guest session tokens.',
+            },
+            {
+              icon: ShieldCheck,
+              title: 'Multi-Studio Isolation',
+              desc: 'Every event, photograph, face descriptor, Google Drive token, and audit trail is strictly scoped to its owning studio ID.',
+            },
+          ].map((item) => {
+            const Icon = item.icon;
+            return (
+              <div
+                key={item.title}
+                className="bg-[#181C26] border border-[#2B3142] rounded-2xl p-6 space-y-2.5"
               >
-                <span>Schedule a Consultation</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-          </div>
-
-          <div className="relative aspect-[4/5] rounded-3xl overflow-hidden border border-[#E6E2D8] bg-[#EAE6DF]">
-            <Image
-              src="https://images.unsplash.com/photo-1519741497674-611481863552?auto=format&fit=crop&w=1200&q=80"
-              alt="SS Photography Studio"
-              fill
-              className="object-cover"
-            />
-          </div>
-        </section>
-
-        {/* Equipment: Nikon D750 */}
-        <section className="p-8 sm:p-14 rounded-3xl bg-white border border-[#E6E2D8] space-y-8">
-          <div className="max-w-3xl space-y-3">
-            <div className="inline-flex items-center space-x-2 px-3 py-1 rounded-full bg-amber-50 border border-amber-200 text-amber-800 text-[10px] uppercase tracking-widest font-semibold">
-              <Camera className="w-3.5 h-3.5" />
-              <span>Camera Philosophy</span>
-            </div>
-            <h2 className="font-serif text-3xl sm:text-4xl font-bold text-[#1A1918]">
-              The Nikon D750 Full-Frame Setup
-            </h2>
-            <p className="text-xs sm:text-sm text-[#666666] leading-relaxed">
-              Our principal photographers shoot with the Nikon D750 system for its benchmark dynamic range in challenging lighting conditions.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pt-2">
-            <div className="p-6 rounded-2xl bg-[#FAF8F5] border border-[#E6E2D8] space-y-2">
-              <p className="font-serif text-lg font-bold text-[#1A1918]">24.3 MP Full-Frame Sensor</p>
-              <p className="text-xs text-[#777777] leading-relaxed">
-                Renders delicate silk textures, bridal jewelry, and natural skin tones with exceptional clarity.
-              </p>
-            </div>
-
-            <div className="p-6 rounded-2xl bg-[#FAF8F5] border border-[#E6E2D8] space-y-2">
-              <p className="font-serif text-lg font-bold text-[#1A1918]">Low-Light Mandap Sensitivity</p>
-              <p className="text-xs text-[#777777] leading-relaxed">
-                Resolves subtle shadow nuances during evening phera ceremonies without noise or artificial grain.
-              </p>
-            </div>
-
-            <div className="p-6 rounded-2xl bg-[#FAF8F5] border border-[#E6E2D8] space-y-2">
-              <p className="font-serif text-lg font-bold text-[#1A1918]">Tethered Auto-Ingest</p>
-              <p className="text-xs text-[#777777] leading-relaxed">
-                Streams captures directly from the camera into our AI processing pipeline with zero latency.
-              </p>
-            </div>
-          </div>
-        </section>
+                <Icon className="w-5 h-5 text-[#C9A96E]" />
+                <h2 className="text-lg font-serif font-semibold text-[#F5F1E8]">{item.title}</h2>
+                <p className="text-xs sm:text-sm text-[#9CA3AF] leading-relaxed">{item.desc}</p>
+              </div>
+            );
+          })}
+        </div>
       </main>
 
       <Footer />

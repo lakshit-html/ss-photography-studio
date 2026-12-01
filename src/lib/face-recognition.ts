@@ -1,7 +1,10 @@
+import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import sharp from 'sharp';
 import * as ort from 'onnxruntime-node';
+import { getModelsDir } from './paths';
 
 export interface BoundingBox {
   x: number;
@@ -28,6 +31,26 @@ export interface MatchResult {
   score: number; // 0.0 to 1.0 (cosine similarity)
   confidenceTier?: 'HIGH' | 'MEDIUM' | 'LOW';
 }
+
+export interface CvEngineHealth {
+  ready: boolean;
+  onnxRuntimeLoaded: boolean;
+  sharpLoaded: boolean;
+  yunetPresent: boolean;
+  sfacePresent: boolean;
+  yunetSizeMB: number;
+  sfaceSizeMB: number;
+  yunetSha256Prefix: string;
+  sfaceSha256Prefix: string;
+  modelsDir: string;
+  cpuModel: string;
+  cpuCores: number;
+  totalRamGB: number;
+  freeRamGB: number;
+  error?: string;
+}
+
+const MAX_ANALYSIS_EDGE = 2048;
 
 /**
  * Calculates Cosine Similarity between two L2-normalized 128-D vectors.
@@ -76,7 +99,6 @@ export const CANONICAL_LANDMARKS_112: [number, number][] = [
 /**
  * Computes closed-form 2D Umeyama least-squares similarity transformation matrix:
  * Maps 5 detected source landmarks (x, y) to canonical 112x112 destination coordinates (u, v).
- * Transformation: [u, v]^T = [[a, -b], [b, a]] * [x, y]^T + [c, d]^T
  */
 export function getSimilarityTransform(
   srcPts: [number, number][],
@@ -112,8 +134,8 @@ export function getSimilarityTransform(
 }
 
 /**
- * Warps raw image buffer to a canonical 112x112 BGR Float32Array
- * using inverse similarity transform and high-quality bilinear interpolation.
+ * Warps raw RGB image buffer to a canonical 112x112 BGR Float32Array
+ * using inverse similarity transform and bilinear interpolation.
  */
 export function warpAffineBGR(
   rawImg: Buffer | Uint8Array,
@@ -133,7 +155,6 @@ export function warpAffineBGR(
     for (let u = 0; u < outSize; u++) {
       const du = u - c;
       const dv = v - d;
-      // Inverse mapping to source coordinates
       const srcX = (a * du + b * dv) / scaleSq;
       const srcY = (-b * du + a * dv) / scaleSq;
 
@@ -151,7 +172,6 @@ export function warpAffineBGR(
         const idx01 = (y1 * width + x0) * 3;
         const idx11 = (y1 * width + x1) * 3;
 
-        // Source is RGB
         const r00 = rawImg[idx00], g00 = rawImg[idx00 + 1], b00 = rawImg[idx00 + 2];
         const r10 = rawImg[idx10], g10 = rawImg[idx10 + 1], b10 = rawImg[idx10 + 2];
         const r01 = rawImg[idx01], g01 = rawImg[idx01 + 1], b01 = rawImg[idx01 + 2];
@@ -168,18 +188,15 @@ export function warpAffineBGR(
       }
 
       const pIdx = v * outSize + u;
-      out[0 * totalPixels + pIdx] = bVal; // Channel 0 = Blue
-      out[1 * totalPixels + pIdx] = gVal; // Channel 1 = Green
-      out[2 * totalPixels + pIdx] = rVal; // Channel 2 = Red
+      out[0 * totalPixels + pIdx] = bVal;
+      out[1 * totalPixels + pIdx] = gVal;
+      out[2 * totalPixels + pIdx] = rVal;
     }
   }
 
   return out;
 }
 
-/**
- * Calculates Intersection-over-Union (IoU) for Non-Maximum Suppression (NMS)
- */
 function calculateIoU(boxA: BoundingBox, boxB: BoundingBox): number {
   const xA = Math.max(boxA.x, boxB.x);
   const yA = Math.max(boxA.y, boxB.y);
@@ -194,9 +211,6 @@ function calculateIoU(boxA: BoundingBox, boxB: BoundingBox): number {
   return unionArea === 0 ? 0 : interArea / unionArea;
 }
 
-/**
- * Non-Maximum Suppression (NMS) to remove overlapping detections
- */
 function applyNMS(
   detections: { box: BoundingBox; landmarks: LandmarkPoint[]; score: number }[],
   iouThreshold = 0.40
@@ -221,10 +235,11 @@ function applyNMS(
   return selected;
 }
 
-// Global ONNX Runtime Sessions for YuNet (Face Detection) and SFace (Face Recognition)
+// Global ONNX Runtime Sessions for YuNet and SFace (reused across calls to minimize RAM churn)
 let yunetSession: ort.InferenceSession | null = null;
 let sfaceSession: ort.InferenceSession | null = null;
 let initPromise: Promise<void> | null = null;
+let lastInitError: string | undefined;
 
 async function initModels(): Promise<void> {
   if (yunetSession && sfaceSession) return;
@@ -232,52 +247,100 @@ async function initModels(): Promise<void> {
 
   initPromise = (async () => {
     try {
-      const modelsDir = path.resolve(process.cwd(), 'models');
+      const modelsDir = getModelsDir();
       const yunetPath = path.join(modelsDir, 'face_detection_yunet.onnx');
       const sfacePath = path.join(modelsDir, 'face_recognition_sface.onnx');
 
-      if (fs.existsSync(yunetPath) && !yunetSession) {
+      if (!fs.existsSync(yunetPath) || !fs.existsSync(sfacePath)) {
+        lastInitError = `Required ONNX model files missing in ${modelsDir}`;
+        return;
+      }
+
+      // Bound CPU threads for Intel i3 / 8 GB RAM responsiveness
+      const threadCount = Math.min(2, Math.max(1, Math.floor(os.cpus().length / 2)));
+
+      if (!yunetSession) {
         yunetSession = await ort.InferenceSession.create(yunetPath, {
           executionProviders: ['cpu'],
           graphOptimizationLevel: 'all',
+          intraOpNumThreads: threadCount,
         });
       }
 
-      if (fs.existsSync(sfacePath) && !sfaceSession) {
+      if (!sfaceSession) {
         sfaceSession = await ort.InferenceSession.create(sfacePath, {
           executionProviders: ['cpu'],
           graphOptimizationLevel: 'all',
+          intraOpNumThreads: threadCount,
         });
       }
-    } catch (err) {
-      console.error('[FaceRecognition] Model loading error:', err);
+      lastInitError = undefined;
+    } catch (err: any) {
+      lastInitError = err?.message || 'ONNX initialization failed';
+      console.error('[FaceRecognition] Model loading error:', lastInitError);
+    } finally {
+      initPromise = null;
     }
   })();
 
   return initPromise;
 }
 
-/**
- * Production Multi-Provider Face Recognition Engine
- * 1. Face Detection: YuNet Deep Neural Network with Letterbox aspect-ratio preservation
- * 2. 5-Point Facial Landmarks: Accurate eye, nose, and mouth keypoints
- * 3. Face Alignment: Canonical 112x112 Umeyama similarity transformation
- * 4. Feature Extraction: SFace Deep Neural Network (128D Unit Hypersphere Vector)
- */
 export class FaceRecognitionService {
   /** Calibrated matching threshold for 5-point aligned SFace (Default 0.42) */
   public static readonly DEFAULT_MATCH_THRESHOLD = 0.42;
   public static readonly HIGH_CONFIDENCE_THRESHOLD = 0.55;
   public static readonly LOW_CONFIDENCE_THRESHOLD = 0.36;
 
+  public static async getEngineHealth(): Promise<CvEngineHealth> {
+    const modelsDir = getModelsDir();
+    const yunetPath = path.join(modelsDir, 'face_detection_yunet.onnx');
+    const sfacePath = path.join(modelsDir, 'face_recognition_sface.onnx');
+    const yunetPresent = fs.existsSync(yunetPath);
+    const sfacePresent = fs.existsSync(sfacePath);
+
+    let yunetSizeMB = 0;
+    let sfaceSizeMB = 0;
+    let yunetSha256Prefix = '';
+    let sfaceSha256Prefix = '';
+
+    if (yunetPresent) {
+      const buf = fs.readFileSync(yunetPath);
+      yunetSizeMB = Number((buf.length / (1024 * 1024)).toFixed(2));
+      yunetSha256Prefix = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    }
+    if (sfacePresent) {
+      const buf = fs.readFileSync(sfacePath);
+      sfaceSizeMB = Number((buf.length / (1024 * 1024)).toFixed(2));
+      sfaceSha256Prefix = crypto.createHash('sha256').update(buf).digest('hex').slice(0, 16);
+    }
+
+    await initModels();
+    const cpus = os.cpus();
+
+    return {
+      ready: !!(yunetSession && sfaceSession),
+      onnxRuntimeLoaded: !!(yunetSession && sfaceSession),
+      sharpLoaded: typeof sharp === 'function',
+      yunetPresent,
+      sfacePresent,
+      yunetSizeMB,
+      sfaceSizeMB,
+      yunetSha256Prefix,
+      sfaceSha256Prefix,
+      modelsDir,
+      cpuModel: cpus[0]?.model || 'CPU',
+      cpuCores: cpus.length,
+      totalRamGB: Number((os.totalmem() / 1024 ** 3).toFixed(2)),
+      freeRamGB: Number((os.freemem() / 1024 ** 3).toFixed(2)),
+      error: lastInitError,
+    };
+  }
+
   /**
    * Detects all faces in an image buffer, performs canonical 5-point landmark alignment,
    * and extracts SFace 128D embeddings.
-   * Accurately handles:
-   * - Multiple faces in a wedding group photo
-   * - Variable resolutions and aspect ratios (via letterboxing)
-   * - Mobile selfies with EXIF orientation
-   * - Varied lighting, camera distance, and head pose
+   * Bounds analysis buffers to <= 2048px max edge to keep 24 MP DSLR RAM consumption under ~10 MB.
    */
   public static async detectFaces(
     imageBuffer: Buffer,
@@ -286,26 +349,45 @@ export class FaceRecognitionService {
     await initModels();
 
     if (!yunetSession || !sfaceSession) {
-      console.warn('[FaceRecognition] Neural models not initialized, falling back');
+      console.warn('[FaceRecognition] Neural models not initialized');
       return [];
     }
 
     try {
-      // 1. Auto-orient based on EXIF tag (critical for phone selfies & portrait DSLR shots)
-      const rotatedBuffer = await sharp(imageBuffer).rotate().toBuffer();
-      const meta = await sharp(rotatedBuffer).metadata();
-      const origW = meta.width || 800;
-      const origH = meta.height || 600;
+      // 1. Auto-orient based on EXIF tag and bound max edge to 2048px for 8 GB RAM safety
+      const orientedPipe = sharp(imageBuffer, { limitInputPixels: 100_000_000 }).rotate();
+      const origMeta = await orientedPipe.metadata();
+      const isRotated = origMeta.orientation && [5, 6, 7, 8].includes(origMeta.orientation);
+      const origW = (isRotated ? origMeta.height : origMeta.width) || 800;
+      const origH = (isRotated ? origMeta.width : origMeta.height) || 600;
 
-      // 2. Prepare 640x640 Letterbox input for YuNet Face Detector (preserves true facial aspect ratio)
+      const analysisBuffer =
+        Math.max(origW, origH) > MAX_ANALYSIS_EDGE
+          ? await orientedPipe
+              .resize({
+                width: MAX_ANALYSIS_EDGE,
+                height: MAX_ANALYSIS_EDGE,
+                fit: 'inside',
+                withoutEnlargement: true,
+              })
+              .toBuffer()
+          : await orientedPipe.toBuffer();
+
+      const analysisMeta = await sharp(analysisBuffer).metadata();
+      const analysisW = analysisMeta.width || origW;
+      const analysisH = analysisMeta.height || origH;
+      const scaleToOrigX = origW / analysisW;
+      const scaleToOrigY = origH / analysisH;
+
+      // 2. Prepare 640x640 Letterbox input for YuNet Face Detector
       const YUNET_SIZE = 640;
-      const scale = Math.min(YUNET_SIZE / origW, YUNET_SIZE / origH);
-      const newW = Math.round(origW * scale);
-      const newH = Math.round(origH * scale);
+      const scale = Math.min(YUNET_SIZE / analysisW, YUNET_SIZE / analysisH);
+      const newW = Math.max(1, Math.round(analysisW * scale));
+      const newH = Math.max(1, Math.round(analysisH * scale));
       const padX = Math.floor((YUNET_SIZE - newW) / 2);
       const padY = Math.floor((YUNET_SIZE - newH) / 2);
 
-      const { data: rawRgb } = await sharp(rotatedBuffer)
+      const { data: rawRgb } = await sharp(analysisBuffer)
         .resize(newW, newH)
         .extend({
           top: padY,
@@ -322,7 +404,6 @@ export class FaceRecognitionService {
       const totalPixels = YUNET_SIZE * YUNET_SIZE;
 
       for (let i = 0; i < totalPixels; i++) {
-        // YuNet expects BGR channel order
         float32[0 * totalPixels + i] = rawRgb[i * 3 + 2]; // B
         float32[1 * totalPixels + i] = rawRgb[i * 3 + 1]; // G
         float32[2 * totalPixels + i] = rawRgb[i * 3 + 0]; // R
@@ -331,7 +412,7 @@ export class FaceRecognitionService {
       const inputTensor = new ort.Tensor('float32', float32, [1, 3, YUNET_SIZE, YUNET_SIZE]);
       const out = await yunetSession.run({ input: inputTensor });
 
-      // 3. Decode YuNet Multi-Scale Strides (8, 16, 32)
+      // 3. Decode YuNet Multi-Scale Strides (8, 16, 32) in analysisBuffer coordinate space
       const rawCandidates: { box: BoundingBox; landmarks: LandmarkPoint[]; score: number }[] = [];
       const strides = [8, 16, 32];
 
@@ -349,13 +430,11 @@ export class FaceRecognitionService {
             const score = Math.sqrt(Math.max(0, cls[idx] * obj[idx]));
 
             if (score > confThreshold) {
-              // YuNet anchor decoding
               const cx = (c + bbox[idx * 4 + 0]) * s;
               const cy = (r + bbox[idx * 4 + 1]) * s;
               const w = Math.exp(bbox[idx * 4 + 2]) * s;
               const h = Math.exp(bbox[idx * 4 + 3]) * s;
 
-              // Un-letterbox back to original image space
               const realCx = (cx - padX) / scale;
               const realCy = (cy - padY) / scale;
               const realW = w / scale;
@@ -364,7 +443,6 @@ export class FaceRecognitionService {
               const realX = Math.max(0, Math.round(realCx - realW / 2));
               const realY = Math.max(0, Math.round(realCy - realH / 2));
 
-              // Decode 5 facial landmarks
               const landmarks: LandmarkPoint[] = [];
               for (let k = 0; k < 5; k++) {
                 const lx = (c + kps[idx * 10 + k * 2 + 0]) * s;
@@ -379,8 +457,8 @@ export class FaceRecognitionService {
                 box: {
                   x: realX,
                   y: realY,
-                  width: Math.round(realW),
-                  height: Math.round(realH),
+                  width: Math.max(1, Math.round(realW)),
+                  height: Math.max(1, Math.round(realH)),
                 },
                 landmarks,
                 score,
@@ -390,16 +468,12 @@ export class FaceRecognitionService {
         }
       }
 
-      // 4. Non-Maximum Suppression (NMS) to eliminate duplicate detections
+      // 4. NMS
       const detected = applyNMS(rawCandidates, 0.40);
+      if (detected.length === 0) return [];
 
-      if (detected.length === 0) {
-        // Scenery, wedding rings, decor with 0 faces
-        return [];
-      }
-
-      // 5. Extract aligned SFace 128D neural embeddings using Canonical 5-Point Transform
-      const { data: rawOrigImg } = await sharp(rotatedBuffer)
+      // 5. Extract aligned SFace 128D embeddings from bounded analysisBuffer
+      const { data: rawAnalysisRgb } = await sharp(analysisBuffer)
         .removeAlpha()
         .raw()
         .toBuffer({ resolveWithObject: true });
@@ -413,19 +487,18 @@ export class FaceRecognitionService {
 
           let sfaceInput: Float32Array | null = null;
           if (transform) {
-            sfaceInput = warpAffineBGR(rawOrigImg, origW, origH, transform, 112);
+            sfaceInput = warpAffineBGR(rawAnalysisRgb, analysisW, analysisH, transform, 112);
           }
 
-          // Fallback if landmark transform failed
           if (!sfaceInput) {
             const marginX = Math.round(face.box.width * 0.15);
             const marginY = Math.round(face.box.height * 0.15);
             const cropX = Math.max(0, face.box.x - marginX);
             const cropY = Math.max(0, face.box.y - marginY);
-            const cropW = Math.min(origW - cropX, face.box.width + marginX * 2);
-            const cropH = Math.min(origH - cropY, face.box.height + marginY * 2);
+            const cropW = Math.max(1, Math.min(analysisW - cropX, face.box.width + marginX * 2));
+            const cropH = Math.max(1, Math.min(analysisH - cropY, face.box.height + marginY * 2));
 
-            const { data: fallbackCrop } = await sharp(rotatedBuffer)
+            const { data: fallbackCrop } = await sharp(analysisBuffer)
               .extract({ left: cropX, top: cropY, width: cropW, height: cropH })
               .resize(112, 112, { fit: 'fill' })
               .removeAlpha()
@@ -434,25 +507,30 @@ export class FaceRecognitionService {
 
             sfaceInput = new Float32Array(1 * 3 * 112 * 112);
             for (let pIdx = 0; pIdx < 112 * 112; pIdx++) {
-              sfaceInput[0 * 112 * 112 + pIdx] = fallbackCrop[pIdx * 3 + 2]; // B
-              sfaceInput[1 * 112 * 112 + pIdx] = fallbackCrop[pIdx * 3 + 1]; // G
-              sfaceInput[2 * 112 * 112 + pIdx] = fallbackCrop[pIdx * 3 + 0]; // R
+              sfaceInput[0 * 112 * 112 + pIdx] = fallbackCrop[pIdx * 3 + 2];
+              sfaceInput[1 * 112 * 112 + pIdx] = fallbackCrop[pIdx * 3 + 1];
+              sfaceInput[2 * 112 * 112 + pIdx] = fallbackCrop[pIdx * 3 + 0];
             }
           }
 
           const sfaceTensor = new ort.Tensor('float32', sfaceInput, [1, 3, 112, 112]);
           const sfaceOut = await sfaceSession.run({ data: sfaceTensor });
 
-          // SFace output tensor 'fc1' has shape [1, 128]
           const rawVector = Array.from(sfaceOut.fc1.data as Float32Array);
-
-          // L2 Unit-hypersphere normalization for precision cosine similarity
           const norm = Math.sqrt(rawVector.reduce((acc, v) => acc + v * v, 0)) || 1;
           const normalizedEmbedding = rawVector.map((v) => Number((v / norm).toFixed(6)));
 
           results.push({
-            boundingBox: face.box,
-            landmarks: face.landmarks,
+            boundingBox: {
+              x: Math.round(face.box.x * scaleToOrigX),
+              y: Math.round(face.box.y * scaleToOrigY),
+              width: Math.round(face.box.width * scaleToOrigX),
+              height: Math.round(face.box.height * scaleToOrigY),
+            },
+            landmarks: face.landmarks.map((pt) => ({
+              x: pt.x * scaleToOrigX,
+              y: pt.y * scaleToOrigY,
+            })),
             embedding: normalizedEmbedding,
             confidence: Number(face.score.toFixed(4)),
           });
@@ -469,9 +547,7 @@ export class FaceRecognitionService {
   }
 
   /**
-   * Matches a guest selfie embedding against all indexed face records for a specific wedding event.
-   * Aggregates by photoId using the highest matching face score in each photo.
-   * Guarantees strict event isolation.
+   * Matches a guest selfie embedding against indexed face records for a specific wedding event.
    */
   public static matchGuestSelfie(
     selfieEmbedding: number[],
@@ -506,7 +582,6 @@ export class FaceRecognitionService {
       };
     });
 
-    // Sort descending by highest similarity score
     results.sort((a, b) => b.score - a.score);
     return results;
   }
