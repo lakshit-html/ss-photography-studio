@@ -5,6 +5,7 @@ import prisma from '@/lib/prisma';
 import { requireAdminFromRequest, writeAuditLog } from '@/lib/auth';
 import { decryptSecret, encryptSecret } from '@/lib/crypto-vault';
 import { createPendingDriveOAuth, generatePkcePair } from '@/lib/drive-oauth-state';
+import { ensureLocalDriveOAuthListener } from '@/lib/drive-oauth-loopback';
 import { DRIVE_SCOPE, GoogleDriveAdapter } from '@/lib/gdrive';
 import { isValidDriveFileId } from '@/lib/paths';
 import { writeDiagnosticLog } from '@/lib/logger';
@@ -199,7 +200,45 @@ export async function POST(req: NextRequest) {
       }
 
       const origin = getRequestOrigin(req);
-      const redirectUri = `${origin}/api/drive/callback`;
+      const isHostedCloud = Boolean(
+        process.env.VERCEL ||
+          process.env.RENDER ||
+          process.env.FLY_APP_NAME ||
+          process.env.RAILWAY_ENVIRONMENT ||
+          process.env.KOYEB_APP_NAME
+      );
+      const configuredRedirectUri = (
+        process.env.VOWLENS_GDRIVE_REDIRECT_URI ||
+        process.env.GDRIVE_REDIRECT_URI ||
+        ''
+      ).trim();
+
+      let redirectUri = `${origin}/api/drive/callback`;
+      if (configuredRedirectUri) {
+        redirectUri = configuredRedirectUri;
+        if (!isHostedCloud) {
+          try {
+            const parsed = new URL(configuredRedirectUri);
+            if (
+              (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
+              parsed.origin !== origin
+            ) {
+              const relayPort = Number(parsed.port || 8085);
+              await ensureLocalDriveOAuthListener(relayPort, parsed.pathname || '/oauth2callback');
+            }
+          } catch {
+            // keep configuredRedirectUri
+          }
+        }
+      } else if (!isHostedCloud) {
+        // Default OAuth clients on Windows local/desktop setups register http://localhost:8085/oauth2callback
+        // (works for both Web Application & Desktop Application OAuth clients across dynamic ports/tunnels).
+        const loopbackReady = await ensureLocalDriveOAuthListener(8085, '/oauth2callback');
+        if (loopbackReady) {
+          redirectUri = 'http://localhost:8085/oauth2callback';
+        }
+      }
+
       const returnTo =
         typeof body.returnTo === 'string' && body.returnTo.startsWith('/admin')
           ? body.returnTo
@@ -214,6 +253,8 @@ export async function POST(req: NextRequest) {
         redirectUri,
         codeVerifier,
         returnTo,
+        returnOrigin: origin,
+        isDesktop: Boolean(body.isDesktop),
       });
 
       const authUrl =

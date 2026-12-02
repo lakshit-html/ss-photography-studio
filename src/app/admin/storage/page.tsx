@@ -130,6 +130,20 @@ export default function StorageAndDrivePage() {
 
   useEffect(() => {
     setIsDesktop(!!window.vowlensDesktop?.isElectron);
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const driveStatus = params.get('drive');
+      const driveMsg = params.get('message');
+      if (driveStatus === 'connected') {
+        setNotice({ type: 'success', text: 'Google Drive connected successfully!' });
+        window.history.replaceState({}, '', window.location.pathname);
+      } else if (driveStatus === 'error') {
+        setNotice({ type: 'error', text: driveMsg || 'Could not link Google Drive.' });
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    } catch {
+      // ignore search parsing errors
+    }
     loadAll();
   }, [loadAll]);
 
@@ -170,6 +184,7 @@ export default function StorageAndDrivePage() {
           ...(showCustomOAuth && clientId.trim() ? { clientId: clientId.trim() } : {}),
           ...(showCustomOAuth && clientSecret.trim() ? { clientSecret: clientSecret.trim() } : {}),
           returnTo: '/admin/storage',
+          isDesktop: !!window.vowlensDesktop?.isElectron,
         }),
       });
       const data = await res.json();
@@ -516,6 +531,9 @@ export default function StorageAndDrivePage() {
                     className="w-full px-3.5 py-2 rounded-lg bg-[#10131C] border border-[#2B3142] text-xs text-[#F5F1E8] font-mono"
                   />
                 </div>
+                <p className="text-[11px] text-[#9CA3AF] leading-relaxed">
+                  Authorized Redirect URI in Google Cloud Console: <code className="text-[#F5F1E8]">http://localhost:8085/oauth2callback</code> (local/desktop) or <code className="text-[#F5F1E8]">https://&lt;your-domain&gt;/api/drive/callback</code> (cloud).
+                </p>
               </div>
             )}
 

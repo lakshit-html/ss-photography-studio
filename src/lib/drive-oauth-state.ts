@@ -9,6 +9,8 @@ export interface PendingDriveOAuth {
   redirectUri: string;
   codeVerifier: string;
   returnTo: string;
+  returnOrigin?: string;
+  isDesktop?: boolean;
   expiresAt: number;
 }
 

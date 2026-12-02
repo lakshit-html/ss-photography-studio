@@ -1,6 +1,7 @@
 appId: com.vowlens.studio
 productName: VowLens Studio
 copyright: Copyright © 2026 VowLens
+compression: maximum
 directories:
   output: dist-electron
   buildResources: build

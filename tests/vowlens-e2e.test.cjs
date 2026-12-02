@@ -178,7 +178,7 @@ async function run() {
     assert.strictEqual(updateAsB.status, 404, 'Studio B must not modify Studio A event');
     console.log('  [4/8] Cross-studio isolation passed');
 
-    // 4b. Configure auto-sync mirror folder (e.g. Google Drive for Desktop workflow)
+    // 4b. Configure auto-sync mirror folder & verify Google OAuth loopback redirect URL generation
     const mirrorRoot = path.join(tmpDir, 'gdrive-sync-mirror');
     const syncCfgRes = await fetch(`${baseUrl}/api/drive`, {
       method: 'POST',
@@ -186,6 +186,31 @@ async function run() {
       body: JSON.stringify({ action: 'SET_SYNC_FOLDER', syncFolderDir: mirrorRoot }),
     });
     assert.strictEqual(syncCfgRes.status, 200, 'Setting auto-sync folder should succeed');
+
+    const oauthStartRes = await fetch(`${baseUrl}/api/drive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookieA },
+      body: JSON.stringify({
+        action: 'START_OAUTH',
+        clientId: 'e2e-test-client.apps.googleusercontent.com',
+        returnTo: '/admin/storage',
+        isDesktop: false,
+      }),
+    });
+    assert.strictEqual(oauthStartRes.status, 200, 'START_OAUTH should return Google auth URL');
+    const oauthStartData = await oauthStartRes.json();
+    assert(oauthStartData.authUrl.includes('code_challenge_method=S256'), 'OAuth URL must enforce PKCE S256');
+    assert(
+      oauthStartData.redirectUri === 'http://localhost:8085/oauth2callback' ||
+        oauthStartData.redirectUri === `${baseUrl}/api/drive/callback`,
+      `Unexpected OAuth redirectUri: ${oauthStartData.redirectUri}`
+    );
+    if (oauthStartData.redirectUri === 'http://localhost:8085/oauth2callback') {
+      const badCbRes = await fetch('http://localhost:8085/oauth2callback?state=invalid_state&error=access_denied', {
+        redirect: 'manual',
+      });
+      assert([302, 400].includes(badCbRes.status), 'Loopback relay must reject invalid state safely');
+    }
 
     // 5. Studio A ingests portrait fixture
     const imgBuf = fs.readFileSync(path.join(root, 'tests', 'fixtures', 'person1_a.jpg'));

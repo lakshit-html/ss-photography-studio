@@ -106,6 +106,20 @@ export default function OnboardingPage() {
   };
 
   useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const driveStatus = params.get('drive');
+      const driveMsg = params.get('message');
+      if (driveStatus === 'connected') {
+        setNotice('Google Drive connected successfully!');
+        window.history.replaceState({}, '', window.location.pathname);
+      } else if (driveStatus === 'error') {
+        setError(driveMsg || 'Could not link Google Drive.');
+        window.history.replaceState({}, '', window.location.pathname);
+      }
+    } catch {
+      // ignore search parsing errors
+    }
     loadState();
   }, []);
 
@@ -202,6 +216,7 @@ export default function OnboardingPage() {
           clientId: oauthClientId || undefined,
           clientSecret: oauthClientSecret || undefined,
           returnTo: '/admin/onboarding',
+          isDesktop: !!window.vowlensDesktop?.isElectron,
         }),
       });
       const data = await res.json();

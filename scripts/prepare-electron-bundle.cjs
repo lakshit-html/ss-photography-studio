@@ -30,15 +30,26 @@ function copyDirFiltered(src, dest, excludeFn = null) {
   }
 }
 
-// 1. Copy Next.js standalone server (excluding local dev .env, dev.db, storage, public/uploads)
+// 1. Copy Next.js standalone server (excluding local dev .env, dev.db, storage, public/uploads, logs, tests, scratch)
 copyDirFiltered(standaloneSrc, targetApp, (_srcPath, name) => {
-  return name === '.env' || name === '.env.local' || name === 'dev.db' || name === 'dev.db-journal';
+  return (
+    name === '.env' ||
+    name === '.env.local' ||
+    name === 'dev.db' ||
+    name === 'dev.db-journal' ||
+    name === 'tests' ||
+    name === 'scratch' ||
+    name === 'tether_inbox' ||
+    name.endsWith('.log')
+  );
 });
 
 // Ensure no customer/dev storage or uploads leaked from standalone copy
 fs.rmSync(path.join(targetApp, 'storage'), { recursive: true, force: true });
 fs.rmSync(path.join(targetApp, 'public', 'uploads'), { recursive: true, force: true });
 fs.rmSync(path.join(targetApp, 'prisma', 'dev.db'), { force: true });
+fs.rmSync(path.join(targetApp, 'tests'), { recursive: true, force: true });
+fs.rmSync(path.join(targetApp, 'scratch'), { recursive: true, force: true });
 
 // 2. Copy .next/static
 copyDirFiltered(path.join(root, '.next', 'static'), path.join(targetApp, '.next', 'static'));
@@ -71,6 +82,20 @@ for (const pkg of ['.prisma', '@prisma', 'sharp', '@img', 'onnxruntime-node']) {
   const dstPkg = path.join(targetApp, 'node_modules', pkg);
   if (fs.existsSync(srcPkg) && !fs.existsSync(dstPkg)) {
     copyDirFiltered(srcPkg, dstPkg);
+  }
+}
+
+// 7. Prune non-Windows-x64 native binaries to keep installer compact and < 400 MB bundle size
+const ortNapiRoot = path.join(targetApp, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6');
+for (const unusedRel of ['darwin', 'linux', path.join('win32', 'arm64')]) {
+  fs.rmSync(path.join(ortNapiRoot, unusedRel), { recursive: true, force: true });
+}
+const prismaClientDir = path.join(targetApp, 'node_modules', '.prisma', 'client');
+if (fs.existsSync(prismaClientDir)) {
+  for (const file of fs.readdirSync(prismaClientDir)) {
+    if (file.includes('debian') || file.includes('rhel') || file.includes('darwin') || file.includes('linux')) {
+      fs.rmSync(path.join(prismaClientDir, file), { force: true });
+    }
   }
 }
 
