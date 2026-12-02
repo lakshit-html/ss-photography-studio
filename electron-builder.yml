@@ -2,6 +2,10 @@ appId: com.vowlens.studio
 productName: VowLens Studio
 copyright: Copyright © 2026 VowLens
 compression: maximum
+npmRebuild: false
+nodeGypRebuild: false
+electronLanguages:
+  - en-US
 directories:
   output: dist-electron
   buildResources: build
@@ -9,6 +13,7 @@ files:
   - electron/**/*
   - build/icon.*
   - package.json
+  - "!node_modules/**"
   - "!build/electron-app/**"
 extraResources:
   - from: build/electron-app

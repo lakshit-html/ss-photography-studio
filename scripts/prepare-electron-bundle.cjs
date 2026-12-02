@@ -85,10 +85,13 @@ for (const pkg of ['.prisma', '@prisma', 'sharp', '@img', 'onnxruntime-node']) {
   }
 }
 
-// 7. Prune non-Windows-x64 native binaries to keep installer compact and < 400 MB bundle size
+// 7. Prune non-Windows-x64 and unused GPU/DirectML native binaries (VowLens runs ONNX on CPU)
 const ortNapiRoot = path.join(targetApp, 'node_modules', 'onnxruntime-node', 'bin', 'napi-v6');
 for (const unusedRel of ['darwin', 'linux', path.join('win32', 'arm64')]) {
   fs.rmSync(path.join(ortNapiRoot, unusedRel), { recursive: true, force: true });
+}
+for (const gpuDll of ['DirectML.dll', 'dxcompiler.dll']) {
+  fs.rmSync(path.join(ortNapiRoot, 'win32', 'x64', gpuDll), { force: true });
 }
 const prismaClientDir = path.join(targetApp, 'node_modules', '.prisma', 'client');
 if (fs.existsSync(prismaClientDir)) {
